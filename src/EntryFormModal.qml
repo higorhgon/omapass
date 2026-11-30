@@ -52,6 +52,12 @@ Modal {
     property var fields: ({})
     property var selectedCollections: []
     property string lockedOrgId: ""
+    // Who owns the item, as Bitwarden's form asks: "" for the user, else an
+    // organization's id. An organization's item needs at least one of its
+    // collections, and cannot be handed back (Bitwarden refuses the move).
+    property string ownerOrgId: ""
+    readonly property var ownerOrgs: noteSupported ? controller.bitwardenOrganizations : []
+    readonly property bool ownerMissingCollection: ownerOrgId.length > 0 && selectedCollections.length === 0
 
     signal submitted(var payload)
     signal generateRequested()
@@ -60,7 +66,7 @@ Modal {
     acceptText: i18n.t("common.save")
     cardWidth: Math.round(560 * s)
 
-    acceptEnabled: !inlineSshKey || privateKey.text.trim().length > 0
+    acceptEnabled: (!inlineSshKey || privateKey.text.trim().length > 0) && !ownerMissingCollection
 
     onAcceptRequested: root.submit()
 
@@ -133,6 +139,13 @@ Modal {
         }
         root.selectedCollections = (root.fields.collectionIds || []).slice();
         root.lockedOrgId = root.fields.organizationId || "";
+        root.ownerOrgId = root.lockedOrgId;
+        let ownerIndex = 0;
+        for (let i = 0; i < root.ownerOrgs.length; ++i) {
+            if (root.ownerOrgs[i].id === root.ownerOrgId)
+                ownerIndex = i + 1;
+        }
+        ownerSelector.currentIndex = ownerIndex;
         refreshGroups();
     }
 
@@ -210,7 +223,7 @@ Modal {
                 cfs.push({ "name": row.name, "value": row.value, "type": row.hidden ? 1 : 0 });
             }
             payload.customFields = cfs;
-            payload.collectionIds = root.selectedCollections;
+            payload.collectionIds = root.ownerOrgId.length > 0 ? root.selectedCollections : [];
         }
         root.submitted(payload);
     }
@@ -218,7 +231,7 @@ Modal {
     // The fields the pass backend does not show are hidden, which is how
     // moveFocus knows to skip them.
     readonly property var tabOrder: [
-        kinds, groupField, titleField, privateKey, publicKey,
+        kinds, groupField, ownerSelector, titleField, privateKey, publicKey,
         usernameField, passwordField, revealPassword, otpField, urlField, extraUrlsField,
         cardholderNameField, cardBrandField, cardNumberField, cardExpMonthField, cardExpYearField, cardCodeField,
         idTitleField, idFirstNameField, idMiddleNameField, idLastNameField, idCompanyField,
@@ -271,23 +284,70 @@ Modal {
     }
 
     Column {
-        id: collectionsSection
-        visible: root.noteSupported && controller.bitwardenCollections.length > 0
+        id: ownerSection
+        objectName: "ownerSection"
+        visible: root.ownerOrgs.length > 0
         width: parent.width
         spacing: Math.round(6 * root.s)
 
-        readonly property string activeOrgId: {
-            if (root.lockedOrgId.length > 0)
-                return root.lockedOrgId;
-            if (root.selectedCollections.length === 0)
-                return "";
-            const cols = controller.bitwardenCollections;
-            for (let i = 0; i < cols.length; ++i) {
-                if (cols[i].id === root.selectedCollections[0])
-                    return cols[i].organizationId || "";
-            }
-            return "";
+        Text {
+            text: i18n.t("common.owner_label")
+            color: theme.muted
+            font.pixelSize: Math.round(13 * root.s)
         }
+
+        Segmented {
+            id: ownerSelector
+            objectName: "ownerSelector"
+            // An organization's item stays with it: only its name is shown.
+            visible: root.lockedOrgId.length === 0
+            options: [i18n.t("common.owner_me")].concat(root.ownerOrgs.map(function(o) { return o.name; }))
+            onCurrentIndexChanged: {
+                if (root.lockedOrgId.length > 0)
+                    return;
+                const org = currentIndex > 0 ? root.ownerOrgs[currentIndex - 1] : null;
+                root.ownerOrgId = org ? org.id : "";
+                // Collections of another owner do not go with it.
+                const cols = controller.bitwardenCollections;
+                root.selectedCollections = root.selectedCollections.filter(function(id) {
+                    for (let i = 0; i < cols.length; ++i) {
+                        if (cols[i].id === id)
+                            return (cols[i].organizationId || "") === root.ownerOrgId;
+                    }
+                    return false;
+                });
+            }
+            onNextRequested: root.focusNext(ownerSelector)
+            onPreviousRequested: root.focusPrevious(ownerSelector)
+            onSubmitted: root.submit()
+            onCancelled: root.takeKeyboard()
+        }
+
+        Text {
+            objectName: "ownerLocked"
+            visible: root.lockedOrgId.length > 0
+            width: parent.width
+            text: {
+                for (let i = 0; i < root.ownerOrgs.length; ++i) {
+                    if (root.ownerOrgs[i].id === root.lockedOrgId)
+                        return root.ownerOrgs[i].name;
+                }
+                return "";
+            }
+            color: theme.foreground
+            font.pixelSize: Math.round(14 * root.s)
+            elide: Text.ElideRight
+        }
+    }
+
+    Column {
+        id: collectionsSection
+        objectName: "collectionsSection"
+        visible: root.noteSupported && root.ownerOrgId.length > 0
+        width: parent.width
+        spacing: Math.round(6 * root.s)
+
+        readonly property string activeOrgId: root.ownerOrgId
 
         function toggleCollection(id, orgId) {
             const list = root.selectedCollections.slice();
@@ -297,7 +357,7 @@ Modal {
                     return;
                 list.splice(idx, 1);
             } else {
-                if (activeOrgId.length > 0 && orgId !== activeOrgId)
+                if (orgId !== activeOrgId)
                     return;
                 list.push(id);
             }
@@ -320,9 +380,8 @@ Modal {
                 Rectangle {
                     required property var modelData
                     readonly property bool picked: root.selectedCollections.indexOf(modelData.id) >= 0
-                    readonly property bool allowed: collectionsSection.activeOrgId.length === 0
-                        || modelData.organizationId === collectionsSection.activeOrgId
-                    visible: allowed || picked
+                    readonly property bool allowed: modelData.organizationId === collectionsSection.activeOrgId
+                    visible: allowed
                     width: Math.min(colChipLabel.implicitWidth + Math.round(20 * root.s), collectionsSection.width)
                     height: Math.round(28 * root.s)
                     radius: Math.min(4, theme.radius)
@@ -351,6 +410,16 @@ Modal {
                     }
                 }
             }
+        }
+
+        Text {
+            objectName: "collectionRequired"
+            visible: root.ownerMissingCollection
+            width: parent.width
+            text: i18n.t("common.owner_collection_required")
+            color: theme.muted
+            font.pixelSize: Math.round(12 * root.s)
+            wrapMode: Text.WordWrap
         }
     }
 

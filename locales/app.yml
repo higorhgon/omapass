@@ -655,6 +655,15 @@ bitwarden.org_key_missing:
 common.collections_label:
   pt-BR: "Coleções"
   en: "Collections"
+common.owner_label:
+  pt-BR: "Dono"
+  en: "Owner"
+common.owner_me:
+  pt-BR: "Eu"
+  en: "Me"
+common.owner_collection_required:
+  pt-BR: "Escolha ao menos uma coleção da organização."
+  en: "Choose at least one of the organization's collections."
 common.ssh_public_key_label:
   pt-BR: "Chave pública SSH"
   en: "SSH public key"
