@@ -312,6 +312,73 @@ private slots:
         QCOMPARE(BrowserProtocol::urlMatches(entry, site), matches);
     }
 
+    // KeePassXC's additional URLs may be exact (in quotes) or carry wildcards;
+    // the main URL may not.
+    void browserMatchesAdditionalUrls_data() {
+        QTest::addColumn<QString>("entry");
+        QTest::addColumn<QString>("site");
+        QTest::addColumn<bool>("additional");
+        QTest::addColumn<bool>("matches");
+
+        QTest::newRow("exact") << "\"https://ex.com/login\"" << "https://ex.com/login" << true << true;
+        QTest::newRow("exact, other page") << "\"https://ex.com/login\"" << "https://ex.com/login?x=1" << true
+                                            << false;
+        // As in KeePassXC: an entry with no path matches the root page only.
+        QTest::newRow("wildcard host") << "https://*.ex.com" << "https://app.ex.com/" << true << true;
+        QTest::newRow("wildcard host, a page") << "https://*.ex.com" << "https://app.ex.com/painel" << true << false;
+        QTest::newRow("wildcard host and path") << "https://*.ex.com/*" << "https://app.ex.com/painel" << true
+                                                << true;
+        QTest::newRow("wildcard path, root page") << "https://ex.com/*" << "https://ex.com" << true << true;
+        QTest::newRow("wildcard host, bare domain") << "https://*.ex.com" << "https://ex.com/" << true << false;
+        QTest::newRow("wildcard host, look-alike") << "https://*.ex.com" << "https://app.ex.com.evil.net/"
+                                                    << true << false;
+        QTest::newRow("wildcard path") << "https://ex.com/app/*" << "https://ex.com/app/login" << true << true;
+        QTest::newRow("wildcard path, other path") << "https://ex.com/app/*" << "https://ex.com/outro" << true
+                                                    << false;
+        QTest::newRow("wildcard, no scheme") << "*.ex.com/*" << "https://a.b.ex.com/x" << true << true;
+        QTest::newRow("wildcard on the main URL") << "https://*.ex.com" << "https://app.ex.com/" << false
+                                                   << false;
+        QTest::newRow("plain additional") << "https://ex.com" << "https://login.ex.com/" << true << true;
+        QTest::newRow("illegal characters") << "https://ex.com/{x}" << "https://ex.com/" << true << false;
+    }
+
+    void browserMatchesAdditionalUrls() {
+        QFETCH(QString, entry);
+        QFETCH(QString, site);
+        QFETCH(bool, additional);
+        QFETCH(bool, matches);
+        QCOMPARE(BrowserProtocol::urlMatches(entry, site, additional), matches);
+    }
+
+    void browserOmitsWwwWhenAsked() {
+        QVERIFY(!BrowserProtocol::urlMatches("https://www.ex.com", "https://ex.com/"));
+        QVERIFY(BrowserProtocol::urlMatches("https://www.ex.com", "https://ex.com/", false, true));
+        QVERIFY(BrowserProtocol::urlMatches("https://www.ex.com", "https://www.ex.com/", false, true));
+    }
+
+    void browserFindsPlaceholders_data() {
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<bool>("found");
+
+        QTest::newRow("plain") << "senha-comum" << false;
+        QTest::newRow("unknown braces") << "a{FOO}b" << false;
+        QTest::newRow("reference") << "{REF:P@I:46C9B1FFBD4ABC4BBB260C6190BAD20C}" << true;
+        QTest::newRow("reference, lowercase") << "x{ref:p@t:Banco}" << true;
+        QTest::newRow("field") << "{PASSWORD}" << true;
+        QTest::newRow("field, lowercase") << "{password}" << true;
+        QTest::newRow("custom field") << "{S:Pin}" << true;
+        QTest::newRow("date") << "{DT_SIMPLE}" << true;
+        QTest::newRow("double braces") << "{{USERNAME}}" << true;
+        QTest::newRow("conversion") << "{T-CONV:/x/upper/}" << true;
+        QTest::newRow("empty braces") << "{}" << false;
+    }
+
+    void browserFindsPlaceholders() {
+        QFETCH(QString, text);
+        QFETCH(bool, found);
+        QCOMPARE(BrowserProtocol::containsPlaceholder(text), found);
+    }
+
     // ------------------------------------------------------------ protocol
 
     void browserExchangesKeys() {
@@ -655,6 +722,36 @@ private slots:
                  int(BrowserProtocol::NoValidUuidProvided));
     }
 
+    // A page must not save a reference that KeePassXC would later resolve
+    // into another entry's password.
+    void browserRefusesPlaceholdersInSavedLogins() {
+        FakeHost host;
+        BrowserSession session(&host);
+        Extension extension;
+        extension.exchange(session);
+        QVERIFY(extension.associate(session));
+
+        QCOMPARE(errorOf(extension.call(session, "set-login",
+                                        {{"url", "https://example.com"},
+                                         {"login", "{REF:P@T:Banco}"},
+                                         {"password", "x"}})),
+                 int(BrowserProtocol::CannotUseReferences));
+        QCOMPARE(errorOf(extension.call(session, "set-login",
+                                        {{"url", "https://example.com"}, {"login", "ana"}, {"password", "{PASSWORD}"}})),
+                 int(BrowserProtocol::CannotUseReferences));
+        QVERIFY(host.lastSave.url.isEmpty());
+    }
+
+    void browserDeniesListingEveryEntry() {
+        FakeHost host;
+        BrowserSession session(&host);
+        Extension extension;
+        extension.exchange(session);
+        QVERIFY(extension.associate(session));
+        QCOMPARE(errorOf(extension.call(session, "get-database-entries")),
+                 int(BrowserProtocol::AccessToAllEntriesDenied));
+    }
+
     void browserSavesLogins() {
         FakeHost host;
         BrowserSession session(&host);
@@ -739,8 +836,7 @@ private slots:
         extension.exchange(session);
         QVERIFY(extension.associate(session));
 
-        for (const char *action : {"passkeys-get", "passkeys-register", "request-autotype", "delete-entry",
-                                   "get-database-entries"})
+        for (const char *action : {"passkeys-get", "passkeys-register", "request-autotype", "delete-entry"})
             QCOMPARE(errorOf(extension.call(session, QLatin1String(action))), int(BrowserProtocol::IncorrectAction));
         QCOMPARE(errorOf(Extension::send(session, QJsonObject())), int(BrowserProtocol::EmptyMessageReceived));
     }
@@ -1032,10 +1128,9 @@ private slots:
         QCOMPARE(data.username, QStringLiteral("novo"));
         QCOMPARE(data.password.toString(), QStringLiteral("p1"));
         QCOMPARE(data.url, QStringLiteral("https://github.com/session"));
-        // The site that saved it gets it back without asking.
-        QCOMPARE(BrowserStore::decodeAccess(f.app.vault->entryCustomData("KeePassXC-Browser Settings")
-                                                .value("KeePassXC-Browser Passwords/github.com")).allow,
-                 QStringList{"github.com"});
+        // The site that saved it is not allowed on its own: the first fill asks.
+        QVERIFY(!f.app.vault->entryCustomData("KeePassXC-Browser Settings")
+                     .contains("KeePassXC-Browser Passwords/github.com"));
 
         // Into a group the extension picked by id, or asked to create.
         const QJsonArray tree = integration.groups();

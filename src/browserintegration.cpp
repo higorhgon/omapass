@@ -25,21 +25,24 @@ QString lastSegment(const QString &path) {
     return path.section(QLatin1Char('/'), -1);
 }
 
-// The URLs to match an entry by: its own and the additional ones. Without
-// any known, an entry named like a host ("Web/github.com") stands for that
-// site: the convention pass users follow (browserpass, passff), and pass
-// cannot list URLs without decrypting every entry.
-QStringList matchUrlsOf(const QString &entry, const EntryMeta &meta) {
-    QStringList urls;
-    if (!meta.url.trimmed().isEmpty())
-        urls.append(meta.url);
-    urls.append(meta.extraUrls);
-    if (!urls.isEmpty())
-        return urls;
+// Whether an entry is for `site`, by its own URL or an additional one (which,
+// as in KeePassXC, may be exact or carry wildcards). Without any known, an
+// entry named like a host ("Web/github.com") stands for that site: the
+// convention pass users follow (browserpass, passff), and pass cannot list
+// URLs without decrypting every entry.
+bool entryMatches(const QString &entry, const EntryMeta &meta, bool omitWww, const QString &site) {
+    const bool hasUrl = !meta.url.trimmed().isEmpty();
+    if (hasUrl && BrowserProtocol::urlMatches(meta.url, site, false, omitWww))
+        return true;
+    for (const QString &url : meta.extraUrls) {
+        if (BrowserProtocol::urlMatches(url, site, true, omitWww))
+            return true;
+    }
+    if (hasUrl || !meta.extraUrls.isEmpty())
+        return false;
     const QString name = lastSegment(entry);
-    if (name.contains(QLatin1Char('.')) && !name.contains(QLatin1Char(' ')))
-        urls.append(name);
-    return urls;
+    return name.contains(QLatin1Char('.')) && !name.contains(QLatin1Char(' '))
+        && BrowserProtocol::urlMatches(name, site);
 }
 
 bool isVaultPrompt(const QVariantMap &prompt) {
@@ -388,9 +391,7 @@ void BrowserIntegration::findVaultLogins(const Vault *vault, const BrowserLoginQ
         const EntryMeta info = meta.value(entry);
         if (info.type != QLatin1String("login"))
             continue;
-        const QStringList urls = matchUrlsOf(entry, info);
-        if (std::none_of(urls.cbegin(), urls.cend(),
-                         [&query](const QString &url) { return BrowserProtocol::urlMatches(url, query.url); }))
+        if (!entryMatches(entry, info, false, query.url))
             continue;
         const BrowserStore::Access rules = access.value(entry);
         if (rules.deny.contains(site) || (!form.isEmpty() && rules.deny.contains(form)))
@@ -544,7 +545,6 @@ void BrowserIntegration::saveLogin(const BrowserSaveRequest &request, std::funct
     }
     BrowserStore db(target, m_localDir);
     const QString site = BrowserProtocol::hostOf(request.url);
-    const QString form = BrowserProtocol::hostOf(request.submitUrl);
     const QString login = request.login;
     const Secret password = request.password;
     const quint64 generation = m_generation;
@@ -632,19 +632,10 @@ void BrowserIntegration::saveLogin(const BrowserSaveRequest &request, std::funct
         [path, group, data](const Vault *vault, QString *error) {
             return vault->addEntry(path, group, data, error);
         },
-        [this, generation, target, path, site, form, done](bool saved) {
-            // The site that saved it may have it back without asking.
-            if (saved && generation == m_generation) {
-                BrowserStore store(target, m_localDir);
-                BrowserStore::Access rules;
-                rules.allow.append(site);
-                if (!form.isEmpty() && form != site)
-                    rules.allow.append(form);
-                QString error;
-                store.setAccess(path, rules, &error);
-            }
-            done(saved);
-        });
+        // Not allowed on the site that saved it: as KeePassXC since 2.7.11,
+        // the first fill asks like any other, so a page that saved a login
+        // does not get it back unseen.
+        [done](bool saved) { done(saved); });
     if (!started)
         done(false);
 }

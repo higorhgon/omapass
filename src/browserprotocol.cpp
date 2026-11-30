@@ -45,6 +45,10 @@ QString errorMessage(int code) {
         return QStringLiteral("Cannot create new group");
     case NoValidUuidProvided:
         return QStringLiteral("No valid UUID provided");
+    case AccessToAllEntriesDenied:
+        return QStringLiteral("Access to all entries is denied");
+    case CannotUseReferences:
+        return QStringLiteral("Username or password cannot contain references");
     default:
         return QStringLiteral("Unknown error");
     }
@@ -68,8 +72,55 @@ QString hostOf(const QString &url) {
     return asUrl(url).host().toLower();
 }
 
-bool urlMatches(const QString &entryUrl, const QString &siteUrl) {
-    const QUrl entry = asUrl(entryUrl);
+namespace {
+
+// Stands for `*` while the URL is parsed: QUrl refuses a host with `*` in it.
+const QString wildcardMark = QStringLiteral("omapasswildcard");
+
+// KeePassXC's handleURLWithWildcards: the host, then the path, each matched
+// whole, with the wildcards as any run of characters.
+bool wildcardPartMatches(QString entryPart, QString sitePart, bool host) {
+    if (entryPart == sitePart)
+        return true;
+    if (!host) {
+        if (entryPart == QLatin1String("/"))
+            entryPart.clear();
+        if (sitePart == QLatin1String("/"))
+            sitePart.clear();
+    }
+    if (!entryPart.contains(wildcardMark) && entryPart != sitePart)
+        return false;
+    // Any path when the entry names none (once both were "/" or empty, as
+    // KeePassXC reaches it), and "/*" also without one.
+    if (!host && (entryPart.isEmpty() || (entryPart == QLatin1Char('/') + wildcardMark && sitePart.isEmpty())))
+        return true;
+    QString pattern = QRegularExpression::escape(entryPart);
+    pattern.replace(wildcardMark, QStringLiteral("(.*?)"));
+    return QRegularExpression(QLatin1Char('^') + pattern + QLatin1Char('$')).match(sitePart).hasMatch();
+}
+
+}
+
+bool urlMatches(const QString &entryUrl, const QString &siteUrl, bool additional, bool omitWww) {
+    if (entryUrl.trimmed().isEmpty())
+        return false;
+    static const QRegularExpression illegal(QStringLiteral("[<>\\^`{|}]"));
+    if (illegal.match(entryUrl).hasMatch())
+        return false;
+
+    QString text = entryUrl.trimmed();
+    bool wildcard = false;
+    if (additional) {
+        if (text.size() >= 2 && text.startsWith(QLatin1Char('"')) && text.endsWith(QLatin1Char('"')))
+            return QStringView(text).mid(1, text.size() - 2) == siteUrl;
+        wildcard = text.contains(QLatin1Char('*'));
+        if (wildcard)
+            text.replace(QLatin1Char('*'), wildcardMark);
+    }
+
+    QUrl entry = asUrl(text);
+    if (omitWww && entry.host().startsWith(QLatin1String("www.")))
+        entry.setHost(entry.host().mid(4));
     const QUrl site = asUrl(siteUrl);
     const QString entryHost = entry.host().toLower();
     const QString siteHost = site.host().toLower();
@@ -77,6 +128,8 @@ bool urlMatches(const QString &entryUrl, const QString &siteUrl) {
         return false;
     if (entry.port() > 0 && entry.port() != site.port())
         return false;
+    if (wildcard)
+        return wildcardPartMatches(entryHost, siteHost, true) && wildcardPartMatches(entry.path(), site.path(), false);
     if (siteHost == entryHost)
         return true;
     // A subdomain of the entry's host, but never of a bare top-level name
@@ -84,6 +137,53 @@ bool urlMatches(const QString &entryUrl, const QString &siteUrl) {
     if (!entryHost.contains(QLatin1Char('.')) || !QHostAddress(entryHost).isNull())
         return false;
     return siteHost.endsWith(QLatin1Char('.') + entryHost);
+}
+
+namespace {
+
+// KeePassXC's EntryPlaceholders::placeholderType, reduced to whether it is
+// one: braces around a known name or prefix, or around something that is.
+bool isPlaceholder(const QString &text, int depth = 0) {
+    if (depth > 10 || !text.startsWith(QLatin1Char('{')) || !text.endsWith(QLatin1Char('}')))
+        return false;
+    if (text.startsWith(QLatin1String("{S:")) || text.startsWith(QLatin1String("{REF:"))
+        || text.startsWith(QLatin1String("{T-CONV:"), Qt::CaseInsensitive)
+        || text.startsWith(QLatin1String("{T-REPLACE-RX:"), Qt::CaseInsensitive))
+        return true;
+    static const QStringList names{
+        QStringLiteral("TITLE"), QStringLiteral("USERNAME"), QStringLiteral("PASSWORD"),
+        QStringLiteral("NOTES"), QStringLiteral("TOTP"), QStringLiteral("TIMEOTP"), QStringLiteral("URL"),
+        QStringLiteral("UUID"), QStringLiteral("URL:RMVSCM"), QStringLiteral("URL:WITHOUTSCHEME"),
+        QStringLiteral("URL:SCM"), QStringLiteral("URL:SCHEME"), QStringLiteral("URL:HOST"),
+        QStringLiteral("URL:PORT"), QStringLiteral("URL:PATH"), QStringLiteral("URL:QUERY"),
+        QStringLiteral("URL:USERINFO"), QStringLiteral("URL:USERNAME"), QStringLiteral("URL:PASSWORD"),
+        QStringLiteral("URL:FRAGMENT"), QStringLiteral("DT_SIMPLE"), QStringLiteral("DT_YEAR"),
+        QStringLiteral("DT_MONTH"), QStringLiteral("DT_DAY"), QStringLiteral("DT_HOUR"),
+        QStringLiteral("DT_MINUTE"), QStringLiteral("DT_SECOND"), QStringLiteral("DT_UTC_SIMPLE"),
+        QStringLiteral("DT_UTC_YEAR"), QStringLiteral("DT_UTC_MONTH"), QStringLiteral("DT_UTC_DAY"),
+        QStringLiteral("DT_UTC_HOUR"), QStringLiteral("DT_UTC_MINUTE"), QStringLiteral("DT_UTC_SECOND"),
+        QStringLiteral("DB_DIR")};
+    const QString inner = text.mid(1, text.size() - 2);
+    if (names.contains(inner.toUpper()))
+        return true;
+    // "{{PASSWORD}}": the braces hold one.
+    return isPlaceholder(inner, depth + 1);
+}
+
+}
+
+bool containsPlaceholder(const QString &text) {
+    static const QRegularExpression group(QStringLiteral("({(?>[^{}]+?|(?1))+?})"));
+    static const QRegularExpression reference(
+        QStringLiteral(R"(\{REF:[TUPANI]@[TUPANIO]:(?:[^{}]|\{[^}]*\})+\})"),
+        QRegularExpression::CaseInsensitiveOption);
+    QRegularExpressionMatchIterator matches = group.globalMatch(text);
+    while (matches.hasNext()) {
+        const QString found = matches.next().captured(0);
+        if (isPlaceholder(found) || reference.match(found).hasMatch())
+            return true;
+    }
+    return false;
 }
 
 QJsonObject handOverMessage(const QString &clientId, const QByteArray &clientPublicKey,
@@ -454,6 +554,10 @@ void BrowserSession::handle(const QJsonObject &request, const Reply &reply) {
             reply(errorReply(action, NoUrlProvided));
             return;
         }
+        if (containsPlaceholder(save.login) || containsPlaceholder(save.password.toString())) {
+            reply(errorReply(action, CannotUseReferences));
+            return;
+        }
         if (!save.uuid.isEmpty() && !isUuid(save.uuid)) {
             reply(errorReply(action, NoValidUuidProvided));
             return;
@@ -496,6 +600,14 @@ void BrowserSession::handle(const QJsonObject &request, const Reply &reply) {
                                        {{QStringLiteral("name"), name}, {QStringLiteral("uuid"), uuid}});
             });
         });
+        return;
+    }
+
+    // Every entry's title and URL: off in KeePassXC unless the user turns it
+    // on, and omapass has no such setting, so it answers as KeePassXC does
+    // by default.
+    if (action == QLatin1String("get-database-entries")) {
+        reply(errorReply(action, AccessToAllEntriesDenied));
         return;
     }
 

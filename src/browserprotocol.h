@@ -42,15 +42,29 @@ enum Error {
     NoGroupsFound = 16,
     CannotCreateNewGroup = 17,
     NoValidUuidProvided = 18,
+    AccessToAllEntriesDenied = 19,
+    CannotUseReferences = 34,
 };
 
 QString errorMessage(int code);
 
 // Whether an entry saved for `entryUrl` belongs on `siteUrl`: the same host,
 // or a subdomain of it, and the same port when the entry names one. An entry
-// URL without a scheme is read as a host ("example.com"). As KeePassXC
-// matches by default, without its wildcard and scheme options.
-bool urlMatches(const QString &entryUrl, const QString &siteUrl);
+// URL without a scheme is read as a host ("example.com"). As KeePassXC's
+// handleURL, without its scheme option.
+//
+// An additional URL (`additional`) may also be exact, wrapped in quotes
+// ("https://example.com/login" matches that page only), or carry `*`
+// wildcards in its host and path (https://*.example.com/app/*). With
+// `omitWww` (a KeePassXC group option) the entry's "www." is ignored.
+bool urlMatches(const QString &entryUrl, const QString &siteUrl, bool additional = false,
+                bool omitWww = false);
+
+// Whether `text` holds a KeePass placeholder: a reference ({REF:P@I:…}),
+// a field ({PASSWORD}, {S:Name}…), a date or a conversion. KeePassXC resolves
+// them when it fills, so one saved from a page could read another entry;
+// set-login refuses them, as KeePassXC does since 2.8.0.
+bool containsPlaceholder(const QString &text);
 
 // A host given as a URL or as a bare host, lowercase; empty when it has none.
 QString hostOf(const QString &url);
