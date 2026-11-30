@@ -86,6 +86,15 @@ bool urlMatches(const QString &entryUrl, const QString &siteUrl) {
     return siteHost.endsWith(QLatin1Char('.') + entryHost);
 }
 
+QJsonObject handOverMessage(const QString &clientId, const QByteArray &clientPublicKey,
+                            const QByteArray &hostPublicKey, const QByteArray &hostSecretKey) {
+    return {{QStringLiteral("action"), QLatin1String(handOverAction)},
+            {QStringLiteral("clientID"), clientId},
+            {QStringLiteral("publicKey"), QString::fromLatin1(clientPublicKey.toBase64())},
+            {QStringLiteral("hostPublicKey"), QString::fromLatin1(hostPublicKey.toBase64())},
+            {QStringLiteral("hostSecretKey"), QString::fromLatin1(hostSecretKey.toBase64())}};
+}
+
 }
 
 using namespace BrowserProtocol;
@@ -213,6 +222,21 @@ void BrowserSession::handle(const QJsonObject &request, const Reply &reply) {
         if (const auto state = alive.lock(); state && state->exchange == exchange)
             reply(build(*state));
     };
+
+    if (action == QLatin1String(handOverAction)) {
+        const QByteArray publicKey = fromBase64(request.value(QStringLiteral("publicKey")));
+        const QByteArray hostPublic = fromBase64(request.value(QStringLiteral("hostPublicKey")));
+        const Secret hostSecret(fromBase64(request.value(QStringLiteral("hostSecretKey"))));
+        if (publicKey.size() != BrowserCrypto::keyBytes || hostSecret.bytes().size() != BrowserCrypto::keyBytes
+            || BrowserCrypto::publicKeyOf(hostSecret) != hostPublic)
+            return;
+        ++s.exchange;
+        s.associations.clear();
+        s.delivered.clear();
+        s.clientPublicKey = publicKey;
+        s.keys = {hostPublic, hostSecret};
+        return;
+    }
 
     if (action == QLatin1String("change-public-keys")) {
         const QByteArray publicKey = fromBase64(request.value(QStringLiteral("publicKey")));

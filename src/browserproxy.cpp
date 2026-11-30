@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalSocket>
@@ -119,6 +120,17 @@ int run(int argc, char *argv[]) {
     QByteArray fromBrowser;
     QByteArray fromApp;
 
+    // Key exchanges answered here while omapass was not running, by client:
+    // the extension keeps those keys, so omapass must get them once reached.
+    QHash<QString, QJsonObject> answeredHere;
+    auto handOver = [&]() {
+        if (answeredHere.isEmpty() || socket.state() != QLocalSocket::ConnectedState)
+            return;
+        for (const QJsonObject &message : std::as_const(answeredHere))
+            socket.write(QJsonDocument(message).toJson(QJsonDocument::Compact));
+        answeredHere.clear();
+    };
+
     QSocketNotifier input(STDIN_FILENO, QSocketNotifier::Read);
     QObject::connect(&input, &QSocketNotifier::activated, &app, [&]() {
         char chunk[65536];
@@ -139,6 +151,7 @@ int run(int argc, char *argv[]) {
                 socket.waitForConnected(50);
             }
             if (socket.state() == QLocalSocket::ConnectedState) {
+                handOver();
                 socket.write(message);
                 continue;
             }
@@ -153,6 +166,12 @@ int run(int argc, char *argv[]) {
                     req.value(QStringLiteral("nonce")).toString().toLatin1(),
                     QByteArray::AbortOnBase64DecodingErrors);
                 const BrowserCrypto::KeyPair pair = BrowserCrypto::generateKeyPair();
+                const QString client = req.value(QStringLiteral("clientID")).toString();
+                const QByteArray clientKey = QByteArray::fromBase64(
+                    req.value(QStringLiteral("publicKey")).toString().toLatin1(),
+                    QByteArray::AbortOnBase64DecodingErrors);
+                answeredHere.insert(client, BrowserProtocol::handOverMessage(
+                                                client, clientKey, pair.publicKey, pair.secretKey.bytes()));
                 QJsonObject answer{
                     {QStringLiteral("action"), action},
                     {QStringLiteral("version"), QLatin1String(BrowserProtocol::hostVersion)},
@@ -171,8 +190,8 @@ int run(int argc, char *argv[]) {
             const QJsonValue trigger = req.value(QStringLiteral("triggerUnlock"));
             const bool wantsUnlock =
                 trigger.toBool() || trigger.toString() == QLatin1String("true");
-            if (wantsUnlock)
-                launchAndConnect();
+            if (wantsUnlock && launchAndConnect())
+                handOver();
 
             QJsonObject err{
                 {QStringLiteral("action"), action},

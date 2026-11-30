@@ -55,6 +55,15 @@ bool urlMatches(const QString &entryUrl, const QString &siteUrl);
 // A host given as a URL or as a bare host, lowercase; empty when it has none.
 QString hostOf(const QString &url);
 
+// Sent by the proxy, never by the extension: the key exchange it answered on
+// its own while omapass was not running, so the session it reaches later
+// takes those keys instead of failing every message with
+// ClientPublicKeyNotReceived. Answered with nothing, as the proxy relays
+// every reply to the browser.
+inline constexpr char handOverAction[] = "omapass-hand-over-keys";
+QJsonObject handOverMessage(const QString &clientId, const QByteArray &clientPublicKey,
+                            const QByteArray &hostPublicKey, const QByteArray &hostSecretKey);
+
 }
 
 struct BrowserLogin {

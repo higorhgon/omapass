@@ -345,6 +345,37 @@ private slots:
         QCOMPARE(errorOf(reply), int(BrowserProtocol::ClientPublicKeyNotReceived));
     }
 
+    // The browser started before omapass: the proxy answered the key
+    // exchange itself and hands those keys over once omapass is up.
+    void browserTakesKeysTheProxyExchanged() {
+        FakeHost host;
+        BrowserSession session(&host);
+        Extension extension;
+        const BrowserCrypto::KeyPair proxy = BrowserCrypto::generateKeyPair();
+        extension.hostKey = proxy.publicKey;
+
+        const QJsonObject handOver = BrowserProtocol::handOverMessage(
+            extension.clientId, extension.keys.publicKey, proxy.publicKey, proxy.secretKey.bytes());
+        QCOMPARE(Extension::send(session, handOver), QJsonObject({{"pending", true}}));
+
+        const QJsonObject message = extension.call(session, "get-databasehash");
+        QCOMPARE(message.value("hash").toString(), QStringLiteral("0123abcd"));
+    }
+
+    void browserIgnoresAMismatchedHandOver() {
+        FakeHost host;
+        BrowserSession session(&host);
+        Extension extension;
+        const BrowserCrypto::KeyPair proxy = BrowserCrypto::generateKeyPair();
+        const BrowserCrypto::KeyPair other = BrowserCrypto::generateKeyPair();
+        extension.hostKey = proxy.publicKey;
+
+        Extension::send(session, BrowserProtocol::handOverMessage(extension.clientId, extension.keys.publicKey,
+                                                                  proxy.publicKey, other.secretKey.bytes()));
+        QCOMPARE(errorOf(Extension::send(session, extension.request("get-databasehash"))),
+                 int(BrowserProtocol::ClientPublicKeyNotReceived));
+    }
+
     void browserGivesTheDatabaseHash() {
         FakeHost host;
         BrowserSession session(&host);
