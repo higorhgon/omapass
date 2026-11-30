@@ -1104,6 +1104,71 @@ private slots:
         QCOMPARE(id, QString());
     }
 
+    // KeePassXC's browser settings on groups (inherited down) and entries.
+    void browserHonoursKeePassXCSettings() {
+        QTemporaryDir dir;
+        QTemporaryDir local;
+        FakeApp app;
+        const QString path = dir.filePath("s.kdbx");
+        const Secret password(QStringLiteral("senha"));
+        auto db = KdbxDatabase::create(password, "Teste");
+        const auto add = [&](const QString &group, const QString &title, const QString &url) {
+            KdbxEntry entry;
+            entry.title = title;
+            entry.username = title;
+            entry.password = Secret(QStringLiteral("p"));
+            entry.url = url;
+            QVERIFY(db->addEntry(group, entry).isEmpty());
+        };
+        add("Oculto", "X", "https://site.com");
+        add("Oculto/Liberado", "A", "https://site.com");
+        add("Restrito", "R", "https://site.com");
+        add(QString(), "Escondida", "https://site.com");
+        add("SemWww", "B", "https://www.site.com");
+        add("Auto", "C", "https://site.com");
+        add("SoHttp", "H", "https://site.com");
+        QVERIFY(db->setGroupCustomData("Oculto", "BrowserHideEntry", "true").isEmpty());
+        QVERIFY(db->setGroupCustomData("Oculto/Liberado", "BrowserHideEntry", "false").isEmpty());
+        QVERIFY(db->setGroupCustomData("Restrito", "BrowserRestrictKey", "outro").isEmpty());
+        QVERIFY(db->setEntryCustomData("Escondida", "BrowserHideEntry", "true").isEmpty());
+        QVERIFY(db->setGroupCustomData("SemWww", "BrowserOmitWww", "true").isEmpty());
+        QVERIFY(db->setGroupCustomData("Auto", "BrowserSkipAutoSubmit", "true").isEmpty());
+        QVERIFY(db->setGroupCustomData("SoHttp", "BrowserOnlyHttpAuth", "true").isEmpty());
+        QVERIFY(db->save(path).isEmpty());
+        QString error;
+        app.vault.reset(KeepassVault::unlock(path, password, &error));
+        QVERIFY2(app.vault, qPrintable(error));
+        app.relist();
+
+        BrowserIntegration integration(&app, local.path());
+        const auto offered = [&](const QStringList &keyIds) {
+            QVector<BrowserLogin> got;
+            bool answered = false;
+            BrowserLoginQuery query{QStringLiteral("https://site.com/entrar"), QString(), false};
+            query.keyIds = keyIds;
+            integration.findLogins(query, [&](const QVector<BrowserLogin> &logins) {
+                got = logins;
+                answered = true;
+            });
+            QStringList paths;
+            for (const QVariant &entry : integration.prompt().value("entries").toList())
+                paths.append(entry.toMap().value("path").toString());
+            paths.sort();
+            integration.answerAccess(paths, false);
+            [&] { QTRY_VERIFY(answered); }();
+            return std::make_pair(paths, got);
+        };
+
+        auto [paths, logins] = offered({"laptop"});
+        QCOMPARE(paths, (QStringList{"Auto/C", "Oculto/Liberado/A", "SemWww/B"}));
+        for (const BrowserLogin &login : std::as_const(logins))
+            QCOMPARE(login.skipAutoSubmit, login.login == "C" ? QStringLiteral("true") : QString());
+
+        // The restricted group is for the browser associated under its id.
+        paths = offered({"laptop", "outro"}).first;
+        QCOMPARE(paths, (QStringList{"Auto/C", "Oculto/Liberado/A", "Restrito/R", "SemWww/B"}));
+    }
+
     void browserSavesNewLogins() {
         Fixture f;
         BrowserIntegration integration(&f.app, f.local.path());

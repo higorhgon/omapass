@@ -2053,6 +2053,100 @@ QHash<QString, QString> KdbxDatabase::entryCustomData(const QString &key) const 
     return out;
 }
 
+namespace {
+
+// A group's browser settings as KeePassXC resolves them: a key the group
+// does not set comes from its parent, up to the root (Group::
+// resolveCustomDataTriState and resolveCustomDataString).
+void walkBrowserOptions(const XNode &group, const QString &prefix, const XNode *skip,
+                        QHash<QString, QString> inherited, QHash<QString, BrowserEntryOptions> *out) {
+    static const QStringList keys{QStringLiteral("BrowserHideEntry"), QStringLiteral("BrowserRestrictKey"),
+                                  QStringLiteral("BrowserOmitWww"), QStringLiteral("BrowserOnlyHttpAuth"),
+                                  QStringLiteral("BrowserNotHttpAuth"), QStringLiteral("BrowserSkipAutoSubmit")};
+    const QHash<QString, QString> own = itemsOf(group.child(QStringLiteral("CustomData")));
+    for (const QString &key : keys) {
+        const auto it = own.constFind(key);
+        if (it != own.constEnd())
+            inherited.insert(key, it.value());
+    }
+    const auto enabled = [](const QString &value) { return value == QLatin1String("true"); };
+
+    for (const XNode *entry : group.childrenNamed(QStringLiteral("Entry"))) {
+        QString title;
+        for (const XNode *item : entry->childrenNamed(QStringLiteral("String"))) {
+            if (item->childText(QStringLiteral("Key")) == QLatin1String("Title")) {
+                title = item->childText(QStringLiteral("Value"));
+                break;
+            }
+        }
+        const QHash<QString, QString> mine = itemsOf(entry->child(QStringLiteral("CustomData")));
+        BrowserEntryOptions options;
+        // A group that says either way wins; the entry's own say counts only
+        // when no group above it does.
+        const QString hide = QStringLiteral("BrowserHideEntry");
+        options.hidden = inherited.contains(hide) ? enabled(inherited.value(hide)) : enabled(mine.value(hide));
+        options.restrictKey = inherited.value(QStringLiteral("BrowserRestrictKey"));
+        options.omitWww = enabled(inherited.value(QStringLiteral("BrowserOmitWww")));
+        options.onlyHttpAuth = enabled(inherited.value(QStringLiteral("BrowserOnlyHttpAuth")))
+            || enabled(mine.value(QStringLiteral("BrowserOnlyHttpAuth")));
+        options.notHttpAuth = enabled(inherited.value(QStringLiteral("BrowserNotHttpAuth")))
+            || enabled(mine.value(QStringLiteral("BrowserNotHttpAuth")));
+        const QString submit = QStringLiteral("BrowserSkipAutoSubmit");
+        if (inherited.contains(submit))
+            options.skipAutoSubmit = enabled(inherited.value(submit)) ? QStringLiteral("true") : QStringLiteral("false");
+        else if (mine.contains(submit))
+            options.skipAutoSubmit = mine.value(submit);
+        if (options.hidden || !options.restrictKey.isEmpty() || options.omitWww || options.onlyHttpAuth
+            || options.notHttpAuth || !options.skipAutoSubmit.isEmpty())
+            out->insert(prefix + title, options);
+    }
+    for (const XNode *sub : group.childrenNamed(QStringLiteral("Group"))) {
+        if (sub == skip)
+            continue;
+        walkBrowserOptions(*sub, prefix + sub->childText(QStringLiteral("Name")) + QLatin1Char('/'), skip,
+                           inherited, out);
+    }
+}
+
+}
+
+QString KdbxDatabase::setGroupCustomData(const QString &group, const QString &key, const QString &value) {
+    if (!hasEntryCustomData())
+        return I18n::t(QStringLiteral("keepass.unsupported"), QStringLiteral("detail"),
+                       QStringLiteral("KDBX 3.1 custom data"));
+    XNode *node = d->findGroup(group);
+    if (!node)
+        return I18n::t(QStringLiteral("keepass.group_not_found"), QStringLiteral("group"), group);
+    XNode *customData = node->child(QStringLiteral("CustomData"));
+    if (!customData) {
+        if (value.isEmpty())
+            return QString();
+        // Where KeePassXC writes it: before the group's entries and subgroups.
+        auto created = std::make_unique<XNode>();
+        created->name = QStringLiteral("CustomData");
+        customData = created.get();
+        auto at = node->children.end();
+        for (auto it = node->children.begin(); it != node->children.end(); ++it) {
+            if ((*it)->name == QLatin1String("Entry") || (*it)->name == QLatin1String("Group")) {
+                at = it;
+                break;
+            }
+        }
+        node->children.insert(at, std::move(created));
+    }
+    setItem(customData, key, value);
+    if (customData->children.empty())
+        node->detach(customData);
+    return QString();
+}
+
+QHash<QString, BrowserEntryOptions> KdbxDatabase::browserOptions() const {
+    QHash<QString, BrowserEntryOptions> out;
+    if (const XNode *root = d->rootGroup())
+        walkBrowserOptions(*root, QString(), d->recycleBin(false), {}, &out);
+    return out;
+}
+
 QString KdbxDatabase::setEntryCustomData(const QString &path, const QString &key, const QString &value) {
     if (!hasEntryCustomData())
         return I18n::t(QStringLiteral("keepass.unsupported"), QStringLiteral("detail"),

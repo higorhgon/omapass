@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 
+#include "browseroptions.h"
 #include "secret.h"
 #include "sshagent.h"
 
@@ -114,6 +115,12 @@ public:
     // Entry path → value, for the entries that have `key`.
     QHash<QString, QString> entryCustomData(const QString &key) const;
     QString setEntryCustomData(const QString &path, const QString &key, const QString &value);
+    // Entry path → what KeePassXC's browser settings say about it, for the
+    // entries outside the recycle bin that have any.
+    QHash<QString, BrowserEntryOptions> browserOptions() const;
+    // A group's own custom data (KDBX 4 only), where KeePassXC keeps its
+    // browser settings for the group; "" is the root group.
+    QString setGroupCustomData(const QString &group, const QString &key, const QString &value);
 
 private:
     class Impl;

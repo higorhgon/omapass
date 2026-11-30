@@ -7,6 +7,7 @@
 
 #include <optional>
 
+#include "browseroptions.h"
 #include "secret.h"
 #include "sshagent.h"
 
@@ -232,6 +233,9 @@ public:
     virtual bool setEntryCustomData(const QString &, const QString &, const QString &, QString *) const {
         return false;
     }
+    // Entry path → KeePassXC's browser settings for it, for the entries
+    // that have any. Only KeePass databases carry them.
+    virtual QHash<QString, BrowserEntryOptions> browserOptions() const { return {}; }
 
     // Something the user should hear about what was opened — entries that
     // could not be read, say — or empty when all is well.

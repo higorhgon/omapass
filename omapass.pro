@@ -47,6 +47,7 @@ HEADERS += \
     src/browserproxy.h \
     src/browserserver.h \
     src/browserstore.h \
+    src/browseroptions.h \
     src/clipboard.h \
     src/config.h \
     src/entryicons.h \

@@ -88,6 +88,7 @@ struct BrowserLogin {
     QString group;
     QString databaseHash;
     QString totp;   // the current code, empty when there is none
+    QString skipAutoSubmit;  // "true"/"false" from KeePassXC's settings, or empty
 };
 
 struct BrowserLoginQuery {
@@ -95,6 +96,9 @@ struct BrowserLoginQuery {
     QString submitUrl;
     bool httpAuth = false;
     QStringList databases = {};
+    // The ids the browser is associated under: a KeePassXC group restricted
+    // to one of them (BrowserRestrictKey) is offered to that browser only.
+    QStringList keyIds = {};
 };
 
 struct BrowserSaveRequest {

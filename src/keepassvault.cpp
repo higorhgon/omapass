@@ -315,6 +315,13 @@ QHash<QString, QString> KeepassVault::entryCustomData(const QString &key) const 
     return m_db->entryCustomData(key);
 }
 
+QHash<QString, BrowserEntryOptions> KeepassVault::browserOptions() const {
+    const QMutexLocker locker(&m_mutex);
+    QString error;
+    refresh(&error);
+    return m_db->browserOptions();
+}
+
 bool KeepassVault::setEntryCustomData(const QString &entryPath, const QString &key, const QString &value,
                                       QString *error) const {
     const QMutexLocker locker(&m_mutex);

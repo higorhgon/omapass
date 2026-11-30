@@ -489,6 +489,11 @@ void BrowserSession::handle(const QJsonObject &request, const Reply &reply) {
                 }
             }
         }
+        for (const QString &database : std::as_const(query.databases)) {
+            const QString id = s.associations.value(database).id;
+            if (!id.isEmpty() && !query.keyIds.contains(id))
+                query.keyIds.append(id);
+        }
         query.url = field("url");
         query.submitUrl = field("submitUrl");
         query.httpAuth = field("httpAuth") == trueString;
@@ -511,6 +516,8 @@ void BrowserSession::handle(const QJsonObject &request, const Reply &reply) {
                                       {QStringLiteral("group"), login.group}};
                     if (!login.totp.isEmpty())
                         entry.insert(QStringLiteral("totp"), login.totp);
+                    if (!login.skipAutoSubmit.isEmpty())
+                        entry.insert(QStringLiteral("skipAutoSubmit"), login.skipAutoSubmit);
                     entries.append(entry);
                 }
                 return state.encrypted(action, request,

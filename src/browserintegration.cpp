@@ -385,13 +385,19 @@ void BrowserIntegration::findVaultLogins(const Vault *vault, const BrowserLoginQ
 
     const QHash<QString, EntryMeta> meta = m_app->metaFor(vault);
     const QHash<QString, BrowserStore::Access> access = db.access();
+    const QHash<QString, BrowserEntryOptions> options = vault->browserOptions();
     QStringList allowed;
     QStringList unknown;
     for (const QString &entry : m_app->entriesFor(vault)) {
         const EntryMeta info = meta.value(entry);
         if (info.type != QLatin1String("login"))
             continue;
-        if (!entryMatches(entry, info, false, query.url))
+        // What KeePassXC's group and entry settings keep from the browser.
+        const BrowserEntryOptions settings = options.value(entry);
+        if (settings.hidden || (!settings.restrictKey.isEmpty() && !query.keyIds.contains(settings.restrictKey))
+            || (query.httpAuth ? settings.notHttpAuth : settings.onlyHttpAuth))
+            continue;
+        if (!entryMatches(entry, info, settings.omitWww, query.url))
             continue;
         const BrowserStore::Access rules = access.value(entry);
         if (rules.deny.contains(site) || (!form.isEmpty() && rules.deny.contains(form)))
@@ -470,9 +476,10 @@ void BrowserIntegration::deliver(const Vault *vault, const QStringList &paths,
     QHash<QString, QString> names;
     for (const QString &path : paths)
         names.insert(path, vault->titleFor(path, lastSegment(path)));
+    const QHash<QString, BrowserEntryOptions> options = vault->browserOptions();
 
     // Reading can mean a process per entry (pass, 1Password): never here.
-    const QFuture<QVector<BrowserLogin>> read = QtConcurrent::run([vault, paths, uuids, names, hash]() {
+    const QFuture<QVector<BrowserLogin>> read = QtConcurrent::run([vault, paths, uuids, names, hash, options]() {
         QVector<BrowserLogin> logins;
         const qint64 now = QDateTime::currentSecsSinceEpoch();
         for (const QString &path : paths) {
@@ -487,6 +494,7 @@ void BrowserIntegration::deliver(const Vault *vault, const QStringList &paths,
             login.login = data.username;
             login.password = data.password;
             login.group = lastSegment(parentGroup(path));
+            login.skipAutoSubmit = options.value(path).skipAutoSubmit;
             if (!data.otp.isEmpty()) {
                 if (const auto params = Totp::parse(data.otp.toString()))
                     login.totp = Totp::code(*params, now);

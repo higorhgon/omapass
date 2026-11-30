@@ -48,6 +48,7 @@ public:
     QHash<QString, QString> customData() const override;
     bool setCustomData(const QString &key, const QString &value, QString *error) const override;
     QHash<QString, QString> entryCustomData(const QString &key) const override;
+    QHash<QString, BrowserEntryOptions> browserOptions() const override;
     bool setEntryCustomData(const QString &entryPath, const QString &key, const QString &value,
                             QString *error) const override;
 
