@@ -42,7 +42,7 @@
 
 namespace {
 
-const auto applicationVersion = QStringLiteral("1.5.0");
+const auto applicationVersion = QStringLiteral("1.6.0");
 
 // What omapass needs from the system, and what each thing is for. The list
 // is here rather than in each backend because the point of `--doctor` is to
