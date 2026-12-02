@@ -147,4 +147,78 @@ TestCase {
         verify(modal.acceptEnabled);
         closeBitwarden();
     }
+
+    // KeePassXC's tags: Enter adds what was typed, a separator closes a
+    // tag, the arrows take an existing one, Backspace on an empty field
+    // takes back the last, and the save carries the list.
+    function openTags(tags) {
+        controller.tagsSupported = true;
+        controller.tags = ["Banco", "Trabalho"];
+        modal.tagsSupported = true;
+        modal.isEdit = true;
+        modal.fields = { "group": "", "title": "Conta", "tags": tags };
+        modal.visible = true;
+        tryVerify(function() { return modal.opened; }, 3000);
+        const field = findChild(modal, "tagField");
+        verify(field);
+        field.field.forceActiveFocus();
+        tryVerify(function() { return field.field.activeFocus; }, 3000);
+        return field;
+    }
+
+    function closeTags() {
+        modal.tagsSupported = false;
+        controller.tagsSupported = false;
+        controller.tags = [];
+    }
+
+    function test_tags_are_added_removed_and_saved() {
+        const field = openTags(["Pessoal"]);
+        compare(modal.selectedTags, ["Pessoal"]);
+
+        keyClick(Qt.Key_N);
+        keyClick(Qt.Key_O);
+        keyClick(Qt.Key_V);
+        keyClick(Qt.Key_A);
+        keyClick(Qt.Key_Return);
+        compare(modal.selectedTags, ["Pessoal", "nova"], "Enter cria a tag digitada");
+        compare(field.text, "");
+
+        field.text = "banco;";
+        compare(modal.selectedTags, ["Pessoal", "nova", "Banco"],
+                "o separador fecha a tag, com a grafia da existente");
+        compare(field.text, "");
+
+        keyClick(Qt.Key_Backspace);
+        compare(modal.selectedTags, ["Pessoal", "nova"], "Backspace no campo vazio tira a última");
+
+        keyClick(Qt.Key_Down);
+        keyClick(Qt.Key_Return);
+        compare(modal.selectedTags, ["Pessoal", "nova", "Banco"], "a seta escolhe uma existente");
+
+        field.text = "pendente";
+        modal.submit();
+        compare(saved.count, 1);
+        compare(saved.signalArguments[0][0].tags, ["Pessoal", "nova", "Banco", "pendente"],
+                "o que ficou digitado também vai");
+        closeTags();
+    }
+
+    function test_enter_on_empty_tag_field_saves() {
+        openTags([]);
+        keyClick(Qt.Key_Return);
+        compare(saved.count, 1);
+        compare(saved.signalArguments[0][0].tags, []);
+        closeTags();
+    }
+
+    function test_tags_stay_out_where_unsupported() {
+        open();
+        const section = findChild(modal, "tagsSection");
+        verify(section);
+        verify(!section.visible);
+        modal.submit();
+        compare(saved.count, 1);
+        verify(saved.signalArguments[0][0].tags === undefined);
+    }
 }

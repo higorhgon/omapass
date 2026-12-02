@@ -27,6 +27,7 @@ A documentação completa está na [wiki](https://github.com/higorhgon/omapass/w
 - [Códigos TOTP](https://github.com/higorhgon/omapass/wiki/TOTP) nos quatro backends, com `Ctrl+T` para copiar
 - [Ícones](https://github.com/higorhgon/omapass/wiki/%C3%8Dcones) dos sites na lista (opcional) ou escolhidos à mão para cada entrada
 - [URLs adicionais](https://github.com/higorhgon/omapass/wiki/URLs-adicionais): a mesma entrada em vários endereços, também na busca e no navegador
+- Tags do KeePassXC: filtro pela lateral (`Ctrl+S`), busca por `tag:nome`, edição na entrada e renomear/excluir uma tag em todas as entradas
 - [Integração com o navegador](https://github.com/higorhgon/omapass/wiki/Navegador) pela extensão KeePassXC-Browser, que preenche e salva logins nos sites (Linux)
 - Integração com o agente SSH para chaves do Bitwarden e anexos configurados no KeePassXC
 - [Gerador de senhas e de frases](https://github.com/higorhgon/omapass/wiki/Gerador-de-senhas) (diceware, com lista em pt-BR e em inglês)

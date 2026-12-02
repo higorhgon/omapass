@@ -34,10 +34,18 @@ struct KdbxEntry {
     // in that order.
     QStringList extraUrls;
     QString notes;
+    // KeePassXC's tags, from the entry's <Tags>: trimmed, without repeats,
+    // in the order they were written.
+    QStringList tags;
     // The one-time password as an otpauth URI: KeePassXC's `otp` attribute,
     // or KeePass 2's `TOTP Seed`/`TOTP Settings` pair converted to one.
     Secret otp;
 };
+
+// Tags as KeePassXC keeps them: one string, split on ';' or ',', each one
+// trimmed, empty ones and repeats dropped. A typed tag holding a separator
+// becomes two.
+QStringList kdbxNormalizeTags(const QStringList &tags);
 
 enum class KdbxStatus {
     Ok,
@@ -87,6 +95,11 @@ public:
     QString removeEntry(const QString &path);
     QString createGroup(const QString &path);
     QString renameGroup(const QString &oldPath, const QString &newName);
+    // Every entry carrying `tag` gets `newName` in its place (merged when it
+    // already has that one too), or loses it. Each entry changed keeps its
+    // previous state in its history, as with any edit.
+    QString renameTag(const QString &tag, const QString &newName);
+    QString removeTag(const QString &tag);
 
     // Custom icons, as KeePassXC keeps them: PNGs in the database's icon
     // pool, each entry pointing at one. Every entry that has one, by path.

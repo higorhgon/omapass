@@ -97,6 +97,10 @@ class FakeController : public QObject {
     Q_PROPERTY(QStringList groups MEMBER m_groups)
     Q_PROPERTY(QVariantList bitwardenCollections MEMBER m_bitwardenCollections NOTIFY backendChanged)
     Q_PROPERTY(QVariantList bitwardenOrganizations MEMBER m_bitwardenOrganizations NOTIFY backendChanged)
+    Q_PROPERTY(bool tagsSupported MEMBER m_tagsSupported NOTIFY tagsChanged)
+    Q_PROPERTY(QStringList tags MEMBER m_tags NOTIFY tagsChanged)
+    // What the last renameTag/removeTag was asked, for the tests to read.
+    Q_PROPERTY(QString lastTagAction MEMBER m_lastTagAction NOTIFY tagsChanged)
     Q_PROPERTY(bool pinConfigured MEMBER m_pinConfigured CONSTANT)
     Q_PROPERTY(bool syncing MEMBER m_syncing CONSTANT)
 
@@ -238,6 +242,23 @@ public:
         }
         return matches;
     }
+    // Tags the form suggests, as matchingGroups, without those on the entry.
+    Q_INVOKABLE QStringList matchingTags(const QString &prefix, const QStringList &exclude) const {
+        QStringList matches;
+        for (const QString &tag : m_tags) {
+            if (!exclude.contains(tag) && tag.contains(prefix.trimmed(), Qt::CaseInsensitive))
+                matches.append(tag);
+        }
+        return matches;
+    }
+    Q_INVOKABLE void renameTag(const QString &tag, const QString &newName) {
+        m_lastTagAction = QStringLiteral("rename:%1:%2").arg(tag, newName);
+        emit tagsChanged();
+    }
+    Q_INVOKABLE void removeTag(const QString &tag) {
+        m_lastTagAction = QStringLiteral("remove:%1").arg(tag);
+        emit tagsChanged();
+    }
     // PinSetupModal's warning under the PIN, and what it says is wrong.
     Q_INVOKABLE QString pinWeakWarning(const QString &) const { return QString(); }
     Q_INVOKABLE QString validatePin(const QString &, const QString &, bool) const { return QString(); }
@@ -286,6 +307,7 @@ signals:
     void queryChanged();
     void sidebarChanged();
     void backendChanged();
+    void tagsChanged();
     void copied();
     void scanningChanged();
     void databasesChanged();
@@ -306,6 +328,9 @@ private:
     bool m_bitwardenBackend = false;
     bool m_onePasswordBackend = false;
     QStringList m_groups;
+    bool m_tagsSupported = false;
+    QStringList m_tags;
+    QString m_lastTagAction;
     QVariantList m_bitwardenCollections;
     QVariantList m_bitwardenOrganizations;
     bool m_pinConfigured = false;

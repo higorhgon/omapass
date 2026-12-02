@@ -11,6 +11,9 @@ Modal {
     property bool noteSupported: false
     property bool cardSupported: false
     property bool identitySupported: false
+    // KeePassXC: the entry carries tags, picked from the vault's or typed.
+    property bool tagsSupported: false
+    property var selectedTags: []
     readonly property var kindKeys: {
         const list = ["login"];
         if (sshSupported)
@@ -138,6 +141,9 @@ Modal {
             });
         }
         root.selectedCollections = (root.fields.collectionIds || []).slice();
+        root.selectedTags = (root.fields.tags || []).slice();
+        tagField.text = "";
+        refreshTags();
         root.lockedOrgId = root.fields.organizationId || "";
         root.ownerOrgId = root.lockedOrgId;
         let ownerIndex = 0;
@@ -167,6 +173,56 @@ Modal {
 
         groupField.text = groupSuggestions.model[groupSuggestions.currentIndex];
         titleField.field.forceActiveFocus();
+        return true;
+    }
+
+    // Suggestions are the vault's tags not on the entry yet. None is picked
+    // up front, so Enter adds what was typed (a new tag); the arrows or a
+    // click take an existing one.
+    function refreshTags() {
+        tagSuggestions.model = root.tagsSupported && (tagField.active || tagField.text.length > 0)
+            ? controller.matchingTags(tagField.text, root.selectedTags) : [];
+        tagSuggestions.currentIndex = -1;
+    }
+
+    // Typed with a different case, an existing tag keeps its own spelling.
+    function addTags(text) {
+        const parts = String(text).split(/[;,]/);
+        const list = root.selectedTags.slice();
+        const known = controller.tags;
+        for (let i = 0; i < parts.length; ++i) {
+            let tag = parts[i].trim();
+            if (tag.length === 0)
+                continue;
+            for (let k = 0; k < known.length; ++k) {
+                if (known[k].toLowerCase() === tag.toLowerCase()) {
+                    tag = known[k];
+                    break;
+                }
+            }
+            if (list.indexOf(tag) < 0)
+                list.push(tag);
+        }
+        root.selectedTags = list;
+    }
+
+    function removeTag(tag) {
+        root.selectedTags = root.selectedTags.filter(function(item) { return item !== tag; });
+        refreshTags();
+    }
+
+    // Enter in the tag field: the highlighted suggestion, else what was
+    // typed; with the field empty, Enter saves the form as anywhere else.
+    function acceptTag() {
+        if (tagSuggestions.currentIndex >= 0 && tagSuggestions.currentIndex < tagSuggestions.model.length) {
+            root.addTags(tagSuggestions.model[tagSuggestions.currentIndex]);
+        } else if (tagField.text.trim().length > 0) {
+            root.addTags(tagField.text);
+        } else {
+            return false;
+        }
+        tagField.text = "";
+        refreshTags();
         return true;
     }
 
@@ -216,6 +272,12 @@ Modal {
             "idPassportNumber": root.identityEntry ? idPassportNumberField.text : "",
             "idLicenseNumber": root.identityEntry ? idLicenseNumberField.text : ""
         };
+        if (root.tagsSupported) {
+            // A tag typed but not confirmed with Enter still counts.
+            if (tagField.text.trim().length > 0)
+                root.addTags(tagField.text);
+            payload.tags = root.selectedTags;
+        }
         if (root.noteSupported) {
             const cfs = [];
             for (let i = 0; i < customFieldsModel.count; ++i) {
@@ -238,7 +300,7 @@ Modal {
         idEmailField, idPhoneField, idUsernameField, idAddress1Field, idAddress2Field, idAddress3Field,
         idCityField, idStateField, idPostalCodeField, idCountryField,
         idSsnField, idPassportNumberField, idLicenseNumberField,
-        notesArea
+        tagField, notesArea
     ]
 
     function focusNext(from) { root.moveFocus(root.tabOrder, from, 1); }
@@ -824,6 +886,117 @@ Modal {
         onSubmitted: root.submit()
         onNextRequested: root.focusNext(idLicenseNumberField)
         onPreviousRequested: root.focusPrevious(idLicenseNumberField)
+    }
+
+    Column {
+        id: tagsSection
+        objectName: "tagsSection"
+        width: parent.width
+        visible: root.tagsSupported
+        spacing: Math.round(6 * root.s)
+
+        Text {
+            text: i18n.t("common.tags_label")
+            color: tagField.active ? theme.foreground : theme.muted
+            font.pixelSize: Math.round(13 * root.s)
+        }
+
+        Flow {
+            width: parent.width
+            visible: root.selectedTags.length > 0
+            spacing: Math.round(6 * root.s)
+
+            Repeater {
+                model: root.selectedTags
+
+                Rectangle {
+                    required property string modelData
+                    objectName: "tagChip"
+                    width: Math.min(tagChipRow.implicitWidth + Math.round(16 * root.s), tagsSection.width)
+                    height: Math.round(28 * root.s)
+                    radius: Math.min(4, theme.radius)
+                    color: theme.selection
+                    border.width: 1
+                    border.color: theme.accent
+
+                    Row {
+                        id: tagChipRow
+                        anchors.centerIn: parent
+                        spacing: Math.round(6 * root.s)
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.min(implicitWidth, tagsSection.width - Math.round(40 * root.s))
+                            text: modelData
+                            color: theme.selectionText
+                            font.pixelSize: Math.round(12 * root.s)
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            objectName: "tagChipRemove"
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "×"
+                            color: removeHover.containsMouse ? theme.error : theme.selectionText
+                            font.pixelSize: Math.round(14 * root.s)
+
+                            MouseArea {
+                                id: removeHover
+                                anchors.fill: parent
+                                anchors.margins: -Math.round(4 * root.s)
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                ToolTip.visible: containsMouse
+                                ToolTip.text: i18n.t("common.remove_tag_hint", { "tag": modelData })
+                                onClicked: root.removeTag(modelData)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Field {
+            id: tagField
+            objectName: "tagField"
+            width: parent.width
+            placeholderText: i18n.t("common.tags_placeholder")
+
+            // A separator typed or pasted closes the tags before it.
+            onTextChanged: {
+                if (/[;,]/.test(text)) {
+                    const cut = Math.max(text.lastIndexOf(";"), text.lastIndexOf(","));
+                    root.addTags(text.slice(0, cut));
+                    text = text.slice(cut + 1).replace(/^\s+/, "");
+                }
+                root.refreshTags();
+            }
+            onActiveChanged: root.refreshTags()
+            onCancelled: root.takeKeyboard()
+            onListNext: tagSuggestions.next()
+            onListPrevious: tagSuggestions.previous()
+            onNextRequested: root.focusNext(tagField)
+            onPreviousRequested: root.focusPrevious(tagField)
+            onBackspaceOnEmpty: {
+                if (root.selectedTags.length > 0)
+                    root.removeTag(root.selectedTags[root.selectedTags.length - 1]);
+            }
+            onSubmitted: {
+                if (!root.acceptTag())
+                    root.submit();
+            }
+        }
+
+        SuggestionList {
+            id: tagSuggestions
+            objectName: "tagSuggestions"
+            width: parent.width
+            onPicked: {
+                root.acceptTag();
+                tagField.field.forceActiveFocus();
+            }
+        }
     }
 
     Column {

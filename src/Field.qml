@@ -28,6 +28,9 @@ Item {
     signal listNext()
     signal listPrevious()
     signal generateRequested()
+    // Backspace with nothing left to erase: the tag field takes back the
+    // last tag with it.
+    signal backspaceOnEmpty()
 
     readonly property real s: systemTheme.textScale
 
@@ -86,6 +89,12 @@ Item {
                     root.listPrevious();
                     event.accepted = true;
                 }
+                return;
+            }
+
+            if (event.key === Qt.Key_Backspace && input.text.length === 0) {
+                root.backspaceOnEmpty();
+                event.accepted = true;
                 return;
             }
 

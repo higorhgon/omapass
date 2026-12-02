@@ -187,4 +187,56 @@ TestCase {
             controller.sidebarItems = [];
         }
     }
+
+    // A tag in the sidebar: r renames it, Ctrl+X or Delete takes it off
+    // every entry after asking; neither goes through the group deletion.
+    function test_sidebar_renames_and_removes_tags() {
+        controller.tagsSupported = true;
+        controller.sidebarItems = [
+            { "id": "all", "label": "Todos", "kind": "section", "count": 3 },
+            { "kind": "header", "label": "TAGS" },
+            { "id": "tag:web", "label": "web", "tag": "web", "kind": "item", "depth": 0, "count": 2 }
+        ];
+        controller.deletedSidebarId = "";
+        controller.lastTagAction = "";
+        const component = Qt.createComponent("qrc:/EntriesPage.qml");
+        const page = createTemporaryObject(component, testCase, {width: 600, height: 300});
+        const sidebarList = findChild(page, "sidebarList");
+        try {
+            waitForRendering(page);
+            keyClick(Qt.Key_S, Qt.ControlModifier);
+            tryCompare(sidebarList, "activeFocus", true);
+            page.sidebarCursor = 2;
+
+            keyClick(Qt.Key_R);
+            compare(page.mode, "renameTag");
+            compare(page.selectedTag, "web");
+            verify(findChild(page, "renameTagModal").opened);
+            keyClick(Qt.Key_End);
+            keyClick(Qt.Key_S);
+            keyClick(Qt.Key_Return);
+            compare(page.mode, "list");
+            compare(controller.lastTagAction, "rename:web:webs");
+
+            page.sidebarFocused = true;
+            sidebarList.forceActiveFocus();
+            tryCompare(sidebarList, "activeFocus", true);
+            keyClick(Qt.Key_X, Qt.ControlModifier);
+            compare(page.mode, "confirmRemoveTag");
+            keyClick(Qt.Key_N);
+            compare(page.mode, "list");
+            compare(controller.lastTagAction, "rename:web:webs");
+
+            tryCompare(sidebarList, "activeFocus", true);
+            keyClick(Qt.Key_Delete);
+            compare(page.mode, "confirmRemoveTag");
+            keyClick(Qt.Key_Y);
+            compare(page.mode, "list");
+            compare(controller.lastTagAction, "remove:web");
+            compare(controller.deletedSidebarId, "");
+        } finally {
+            controller.sidebarItems = [];
+            controller.tagsSupported = false;
+        }
+    }
 }

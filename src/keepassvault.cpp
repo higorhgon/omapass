@@ -129,6 +129,7 @@ QHash<QString, EntryMeta> KeepassVault::entryMeta() const {
         entry.username = item.second.username;
         entry.url = item.second.url;
         entry.extraUrls = item.second.extraUrls;
+        entry.tags = item.second.tags;
         entry.hasOtp = !item.second.otp.isEmpty() && Totp::parse(item.second.otp.toString()).has_value();
         const auto key = ssh.constFind(item.first);
         if (key != ssh.cend())
@@ -180,6 +181,8 @@ bool KeepassVault::fetchEntry(const QString &entryPath, EntryData *data, QString
     data->url = entry.url;
     data->extraUrls = entry.extraUrls;
     data->notes = entry.notes;
+    data->tags = entry.tags;
+    data->tagsLoaded = true;
     data->extra.clear();
     data->otp = entry.otp;
     return true;
@@ -199,6 +202,7 @@ bool KeepassVault::addEntry(const QString &entryPath, const QString &group, cons
     entry.url = data.url;
     entry.extraUrls = data.extraUrls;
     entry.notes = data.notes;
+    entry.tags = data.tags;
     entry.otp = data.otp;
 
     if (!data.sshPublicKey.isEmpty()) {
@@ -223,6 +227,12 @@ bool KeepassVault::editEntry(const QString &oldPath, const QString &newPath, con
     entry.extraUrls = data.extraUrls;
     entry.notes = data.notes;
     entry.otp = data.otp;
+    entry.tags = data.tags;
+    if (!data.tagsLoaded) {
+        KdbxEntry stored;
+        if (m_db->entry(oldPath, &stored))
+            entry.tags = stored.tags;
+    }
 
     return finish(m_db->editEntry(oldPath, group, entry), error);
 }
@@ -330,6 +340,20 @@ bool KeepassVault::setEntryCustomData(const QString &entryPath, const QString &k
     if (m_db->entryCustomData(key).value(entryPath) == value)
         return true;
     return finish(m_db->setEntryCustomData(entryPath, key, value), error);
+}
+
+bool KeepassVault::renameTag(const QString &tag, const QString &newName, QString *error) const {
+    const QMutexLocker locker(&m_mutex);
+    if (!refresh(error))
+        return false;
+    return finish(m_db->renameTag(tag, newName), error);
+}
+
+bool KeepassVault::removeTag(const QString &tag, QString *error) const {
+    const QMutexLocker locker(&m_mutex);
+    if (!refresh(error))
+        return false;
+    return finish(m_db->removeTag(tag), error);
 }
 
 bool KeepassVault::removeGroup(const QString &group, QString *error) const {

@@ -414,6 +414,108 @@ private slots:
         QVERIFY(read.extraUrls.isEmpty());
     }
 
+    void kdbxNormalizesTags() {
+        QCOMPARE(kdbxNormalizeTags({QStringLiteral(" a ; b,c;;a "), QStringLiteral("d"), QString()}),
+                 (QStringList{QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c"),
+                              QStringLiteral("d")}));
+        QVERIFY(kdbxNormalizeTags({QStringLiteral(" ; , ")}).isEmpty());
+    }
+
+    void kdbxKeepsTags() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("t.kdbx"));
+        const Secret password(QStringLiteral("senha"));
+
+        auto db = KdbxDatabase::create(password, QStringLiteral("Teste"));
+        KdbxEntry entry;
+        entry.title = QStringLiteral("Banco");
+        entry.password = Secret(QStringLiteral("p"));
+        entry.tags = {QStringLiteral("finanças"), QStringLiteral("pessoal")};
+        QVERIFY(db->addEntry(QStringLiteral("Contas"), entry).isEmpty());
+        KdbxEntry other;
+        other.title = QStringLiteral("Email");
+        other.tags = {QStringLiteral("pessoal")};
+        QVERIFY(db->addEntry(QString(), other).isEmpty());
+        QVERIFY(db->save(path).isEmpty());
+
+        KdbxStatus status = KdbxStatus::Corrupt;
+        auto reopened = KdbxDatabase::open(path, password, &status);
+        QVERIFY(reopened);
+        KdbxEntry read;
+        QVERIFY(reopened->entry(QStringLiteral("Contas/Banco"), &read));
+        QCOMPARE(read.tags, entry.tags);
+
+        // An edit that adds one; one that changes nothing leaves no history.
+        read.tags.append(QStringLiteral("2fa"));
+        QVERIFY(reopened->editEntry(QStringLiteral("Contas/Banco"), QStringLiteral("Contas"), read).isEmpty());
+        QVERIFY(reopened->entry(QStringLiteral("Contas/Banco"), &read));
+        QCOMPARE(read.tags, (QStringList{QStringLiteral("finanças"), QStringLiteral("pessoal"),
+                                         QStringLiteral("2fa")}));
+
+        // Renamed on every entry, merging with one already there.
+        QVERIFY(reopened->renameTag(QStringLiteral("pessoal"), QStringLiteral("casa")).isEmpty());
+        QVERIFY(reopened->entry(QStringLiteral("Contas/Banco"), &read));
+        QCOMPARE(read.tags, (QStringList{QStringLiteral("finanças"), QStringLiteral("casa"),
+                                         QStringLiteral("2fa")}));
+        QVERIFY(reopened->entry(QStringLiteral("Email"), &read));
+        QCOMPARE(read.tags, QStringList{QStringLiteral("casa")});
+        QVERIFY(reopened->renameTag(QStringLiteral("2fa"), QStringLiteral("casa")).isEmpty());
+        QVERIFY(reopened->entry(QStringLiteral("Contas/Banco"), &read));
+        QCOMPARE(read.tags, (QStringList{QStringLiteral("finanças"), QStringLiteral("casa")}));
+
+        // Removed from every entry; the entries stay.
+        QVERIFY(reopened->removeTag(QStringLiteral("casa")).isEmpty());
+        QVERIFY(reopened->save(path).isEmpty());
+        auto again = KdbxDatabase::open(path, password, &status);
+        QVERIFY(again);
+        QVERIFY(again->entry(QStringLiteral("Contas/Banco"), &read));
+        QCOMPARE(read.tags, QStringList{QStringLiteral("finanças")});
+        QVERIFY(again->entry(QStringLiteral("Email"), &read));
+        QVERIFY(read.tags.isEmpty());
+
+        QVERIFY(!again->renameTag(QStringLiteral("finanças"), QStringLiteral(" ; ")).isEmpty());
+        QVERIFY(!again->removeTag(QStringLiteral("  ")).isEmpty());
+    }
+
+    void keepassVaultKeepsTagsAcrossOtherEdits() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("t.kdbx"));
+        const Secret password(QStringLiteral("senha"));
+        {
+            auto db = KdbxDatabase::create(password, QStringLiteral("Teste"));
+            KdbxEntry entry;
+            entry.title = QStringLiteral("Site");
+            entry.tags = {QStringLiteral("web")};
+            QVERIFY(db->addEntry(QString(), entry).isEmpty());
+            QVERIFY(db->save(path).isEmpty());
+        }
+
+        QString error;
+        std::unique_ptr<KeepassVault> vault(KeepassVault::unlock(path, password, &error));
+        QVERIFY2(vault, qPrintable(error));
+        QVERIFY(vault->supportsTags());
+        QCOMPARE(vault->entryMeta().value(QStringLiteral("Site")).tags, QStringList{QStringLiteral("web")});
+
+        // An edit that never read the tags (tagsLoaded false) keeps them.
+        EntryData blind;
+        blind.username = QStringLiteral("ana");
+        QVERIFY2(vault->editEntry(QStringLiteral("Site"), QStringLiteral("Site"), QString(), blind, &error),
+                 qPrintable(error));
+        EntryData read;
+        QVERIFY(vault->fetchEntry(QStringLiteral("Site"), &read, &error));
+        QCOMPARE(read.username, QStringLiteral("ana"));
+        QCOMPARE(read.tags, QStringList{QStringLiteral("web")});
+        QVERIFY(read.tagsLoaded);
+
+        // One that did replaces them, an empty list included.
+        read.tags.clear();
+        QVERIFY(vault->editEntry(QStringLiteral("Site"), QStringLiteral("Site"), QString(), read, &error));
+        QVERIFY(vault->fetchEntry(QStringLiteral("Site"), &read, &error));
+        QVERIFY(read.tags.isEmpty());
+    }
+
     void kdbxKeepsCustomData() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -550,6 +652,7 @@ private slots:
         added.title = QStringLiteral("Novo");
         added.username = QStringLiteral("eva");
         added.password = Secret(QStringLiteral("segredo-omapass"));
+        added.tags = {QStringLiteral("web"), QStringLiteral("pessoal")};
         QVERIFY(db->addEntry(QStringLiteral("Site"), added).isEmpty());
         QVERIFY(db->save(path).isEmpty());
 
@@ -560,6 +663,17 @@ private slots:
                      QStringLiteral("Site/Novo"), QStringLiteral("-a"), QStringLiteral("Password")},
                     "pw\n", &out));
         QCOMPARE(QString::fromUtf8(out).trimmed(), QStringLiteral("segredo-omapass"));
+
+        // The tags, as KeePassXC's own model reads them back: its XML
+        // export goes through it, not through the file as written.
+        QVERIFY(run({QStringLiteral("export"), QStringLiteral("-q"), QStringLiteral("-f"),
+                     QStringLiteral("xml"), path}, "pw\n", &out));
+        const QString exported = QString::fromUtf8(out);
+        const int start = exported.indexOf(QStringLiteral("<Tags>")) + 6;
+        QVERIFY(start >= 6);
+        QStringList tags = kdbxNormalizeTags({exported.mid(start, exported.indexOf(QStringLiteral("</Tags>"), start) - start)});
+        tags.sort();
+        QCOMPARE(tags, (QStringList{QStringLiteral("pessoal"), QStringLiteral("web")}));
     }
 
     void createsSshAttachments() {
