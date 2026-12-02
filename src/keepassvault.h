@@ -37,6 +37,10 @@ public:
     bool renameGroup(const QString &oldGroup, const QString &newName, QString *error) const override;
     bool removeGroup(const QString &group, QString *error) const override;
 
+    bool supportsTags() const override { return true; }
+    bool renameTag(const QString &tag, const QString &newName, QString *error) const override;
+    bool removeTag(const QString &tag, QString *error) const override;
+
     bool storesIcons() const override { return true; }
     QHash<QString, QByteArray> entryIcons() const override;
     bool setEntryIcon(const QString &entryPath, const QByteArray &png, QString *error) const override;

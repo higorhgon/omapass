@@ -517,6 +517,11 @@ public:
     static void removeString(XNode &entry, const QString &key);
     static QString otpOf(const XNode &entry);
     static QStringList extraUrlsOf(const XNode &entry);
+    static QStringList tagsOf(const XNode &entry);
+    static void setTags(XNode &entry, const QStringList &tags);
+    // Applies `change` to the tags of every entry, the recycle bin's
+    // included; an entry whose tags it changes goes to its history first.
+    void retag(const std::function<QStringList(const QStringList &)> &change);
     XNode *findGroup(const QString &path) const;
     XNode *ensureGroup(const QString &path);
     XNode *findEntry(const QString &path, XNode **parent = nullptr) const;
@@ -624,6 +629,56 @@ QStringList KdbxDatabase::Impl::extraUrlsOf(const XNode &entry) {
             found.insert(number, value);
     }
     return found.values();
+}
+
+QStringList KdbxDatabase::Impl::tagsOf(const XNode &entry) {
+    return kdbxNormalizeTags({entry.childText(QStringLiteral("Tags"))});
+}
+
+// Written as KeePassXC 2.8 writes them, joined by ','. Left alone when the
+// list is the same, so another client's spelling survives an edit here.
+void KdbxDatabase::Impl::setTags(XNode &entry, const QStringList &tags) {
+    const QStringList wanted = kdbxNormalizeTags(tags);
+    if (tagsOf(entry) == wanted)
+        return;
+    const QString text = wanted.join(QLatin1Char(','));
+    if (XNode *node = entry.child(QStringLiteral("Tags"))) {
+        node->text = text;
+        return;
+    }
+    // Where the schema has it: before Times, or before the first String in
+    // an entry that has no Times.
+    auto node = std::make_unique<XNode>();
+    node->name = QStringLiteral("Tags");
+    node->text = text;
+    size_t at = entry.children.size();
+    for (size_t i = 0; i < entry.children.size(); ++i) {
+        const QString &name = entry.children[i]->name;
+        if (name == QLatin1String("Times") || name == QLatin1String("String")) {
+            at = i;
+            break;
+        }
+    }
+    entry.children.insert(entry.children.begin() + long(at), std::move(node));
+}
+
+void KdbxDatabase::Impl::retag(const std::function<QStringList(const QStringList &)> &change) {
+    // Only entries in groups: those inside a History are past states.
+    const std::function<void(XNode &)> visit = [&](XNode &group) {
+        for (XNode *entry : group.childrenNamed(QStringLiteral("Entry"))) {
+            const QStringList before = tagsOf(*entry);
+            const QStringList after = kdbxNormalizeTags(change(before));
+            if (after == before)
+                continue;
+            pushHistory(*entry);
+            setTags(*entry, after);
+            touch(*entry, QStringLiteral("LastModificationTime"));
+        }
+        for (XNode *sub : group.childrenNamed(QStringLiteral("Group")))
+            visit(*sub);
+    };
+    if (XNode *root = rootGroup())
+        visit(*root);
 }
 
 QString KdbxDatabase::Impl::otpOf(const XNode &entry) {
@@ -853,6 +908,7 @@ void KdbxDatabase::Impl::fill(XNode &entry, const KdbxEntry &data) const {
     setString(entry, QStringLiteral("Password"), data.password.toString(), true);
     setString(entry, QStringLiteral("URL"), data.url, false);
     setString(entry, QStringLiteral("Notes"), data.notes, false);
+    setTags(entry, data.tags);
 
     // Rewritten only when the list changed, so an entry whose numbering has
     // gaps (one removed in KeePassXC) keeps it until it is edited here.
@@ -927,6 +983,7 @@ KdbxEntry KdbxDatabase::Impl::read(const XNode &entry) {
     out.url = stringOf(entry, QStringLiteral("URL"));
     out.extraUrls = extraUrlsOf(entry);
     out.notes = stringOf(entry, QStringLiteral("Notes"));
+    out.tags = tagsOf(entry);
     out.otp = Secret(otpOf(entry));
     return out;
 }
@@ -1514,6 +1571,19 @@ QString KdbxDatabase::save(const QString &path) {
 
 // ---------------------------------------------------------------- operations
 
+QStringList kdbxNormalizeTags(const QStringList &tags) {
+    static const QRegularExpression separators(QStringLiteral("[;,]"));
+    QStringList out;
+    for (const QString &item : tags) {
+        for (const QString &part : item.split(separators, Qt::SkipEmptyParts)) {
+            const QString tag = part.trimmed();
+            if (!tag.isEmpty() && !out.contains(tag))
+                out.append(tag);
+        }
+    }
+    return out;
+}
+
 void KdbxDatabase::list(QStringList *entries, QStringList *groups) const {
     entries->clear();
     groups->clear();
@@ -1605,6 +1675,7 @@ QString KdbxDatabase::editEntry(const QString &oldPath, const QString &group, co
         || before.password.bytes() != data.password.bytes() || before.url != data.url
         || before.notes != data.notes || before.otp.bytes() != data.otp.bytes()
         || before.extraUrls != data.extraUrls
+        || before.tags != kdbxNormalizeTags(data.tags)
         || (!data.sshPublicKey.isEmpty() && before.sshPublicKey != data.sshPublicKey);
     if (changed)
         d->pushHistory(*entry);
@@ -1787,6 +1858,38 @@ QString KdbxDatabase::renameGroup(const QString &oldPath, const QString &newName
     }
     group->setChildText(QStringLiteral("Name"), newName);
     d->touch(*group, QStringLiteral("LastModificationTime"));
+    return QString();
+}
+
+QString KdbxDatabase::renameTag(const QString &tag, const QString &newName) {
+    const QStringList renamed = kdbxNormalizeTags({newName});
+    if (tag.trimmed().isEmpty() || renamed.isEmpty())
+        return I18n::t(QStringLiteral("app.tag_empty"));
+    const QString from = tag.trimmed();
+    d->retag([&](const QStringList &tags) {
+        if (!tags.contains(from))
+            return tags;
+        QStringList out;
+        for (const QString &item : tags) {
+            if (item == from)
+                out.append(renamed);
+            else
+                out.append(item);
+        }
+        return out;
+    });
+    return QString();
+}
+
+QString KdbxDatabase::removeTag(const QString &tag) {
+    const QString name = tag.trimmed();
+    if (name.isEmpty())
+        return I18n::t(QStringLiteral("app.tag_empty"));
+    d->retag([&](const QStringList &tags) {
+        QStringList out = tags;
+        out.removeAll(name);
+        return out;
+    });
     return QString();
 }
 

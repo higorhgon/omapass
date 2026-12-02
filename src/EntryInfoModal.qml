@@ -13,6 +13,10 @@ Modal {
 
     property bool passBackend: false
     property var details: ({})
+    readonly property var tags: root.details.tags || []
+
+    // A tag was clicked: the list is to show the entries carrying it.
+    signal tagPicked(string tag)
     readonly property bool isSsh: !!root.details.isSsh
     readonly property bool isNote: !!root.details.isNote
     readonly property bool isCard: !!root.details.isCard
@@ -244,6 +248,59 @@ Modal {
                      : (customFieldViews.count > 0 ? customFieldViews.itemAt(customFieldViews.count - 1).view
                         : (root.showNotes ? notesView.view
                            : (root.structuredFields.length > 0 ? root.structuredView(structuredViews.count - 1) : titleView.view)))
+    }
+
+    // The entry's tags (KeePassXC), outside the Tab chain: clicking one
+    // filters the list by it.
+    Column {
+        id: tagsView
+        objectName: "infoTags"
+        visible: root.tags.length > 0
+        width: parent.width
+        spacing: Math.round(6 * root.s)
+
+        Text {
+            text: i18n.t("common.tags_label")
+            color: theme.muted
+            font.pixelSize: Math.round(13 * root.s)
+        }
+
+        Flow {
+            width: parent.width
+            spacing: Math.round(6 * root.s)
+
+            Repeater {
+                model: root.tags
+
+                Rectangle {
+                    required property string modelData
+                    width: Math.min(infoTagLabel.implicitWidth + Math.round(20 * root.s), tagsView.width)
+                    height: Math.round(26 * root.s)
+                    radius: Math.min(4, theme.radius)
+                    color: infoTagHover.containsMouse ? theme.hover : theme.background
+                    border.width: 1
+                    border.color: infoTagHover.containsMouse ? theme.accent : theme.border
+
+                    Text {
+                        id: infoTagLabel
+                        anchors.centerIn: parent
+                        width: Math.min(implicitWidth, parent.width - Math.round(14 * root.s))
+                        text: modelData
+                        color: theme.foreground
+                        font.pixelSize: Math.round(12 * root.s)
+                        elide: Text.ElideRight
+                    }
+
+                    MouseArea {
+                        id: infoTagHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.tagPicked(modelData)
+                    }
+                }
+            }
+        }
     }
 
     Repeater {

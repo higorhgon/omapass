@@ -7,6 +7,7 @@
 #include "generator.h"
 #include "i18n.h"
 #include "iconchoice.h"
+#include "kdbx.h"
 #include "onepasswordvault.h"
 #include "passstore.h"
 #include "sshaskpass.h"
@@ -31,6 +32,15 @@
 #include <utility>
 
 namespace {
+
+// What the search reads for an entry's tags: each one as it is, and as
+// `tag:name`, the way KeePassXC's search spells a tag.
+QString tagTerms(const QStringList &tags) {
+    QString terms;
+    for (const QString &tag : tags)
+        terms += QLatin1Char(' ') + tag + QStringLiteral(" tag:") + tag;
+    return terms;
+}
 
 // Como o timer só precisa perceber o estouro do timeout dentro de uma folga
 // perceptível (o padrão é de minutos), não há necessidade de checar a cada
@@ -817,6 +827,10 @@ bool AppController::onePasswordBackend() const {
     return !m_vault.isNull() && m_vault->kind() == VaultKind::OnePassword;
 }
 
+bool AppController::tagsSupported() const {
+    return !m_vault.isNull() && m_vault->supportsTags();
+}
+
 bool AppController::passBackend() const {
     return !m_vault.isNull() && m_vault->kind() == VaultKind::Pass;
 }
@@ -1243,9 +1257,30 @@ void AppController::refreshEntries() {
 
     if (m_vault)
         m_history.sortItems(m_allEntries, m_vault->path());
+    collectTags();
+    // A tag that no longer exists (renamed, or taken off its last entry)
+    // would leave the list empty for no visible reason.
+    if (m_activeSection.startsWith(QLatin1String("tag:")) && !m_tags.contains(m_activeSection.mid(4)))
+        m_activeSection = QStringLiteral("all");
     rebuildSidebar();
     rebuildRows();
     startMetaLoad();
+}
+
+void AppController::collectTags() {
+    m_tags.clear();
+    m_tagCounts.clear();
+    if (m_vault.isNull() || !m_vault->supportsTags())
+        return;
+    for (auto it = m_listedMeta.cbegin(); it != m_listedMeta.cend(); ++it) {
+        for (const QString &tag : it.value().tags)
+            m_tagCounts[tag] += 1;
+    }
+    m_tags = m_tagCounts.keys();
+    std::sort(m_tags.begin(), m_tags.end(), [](const QString &a, const QString &b) {
+        const int order = a.compare(b, Qt::CaseInsensitive);
+        return order != 0 ? order < 0 : a < b;
+    });
 }
 
 void AppController::rebuildSidebar() {
@@ -1419,6 +1454,28 @@ void AppController::rebuildSidebar() {
             {QStringLiteral("label"), I18n::t(QStringLiteral("sidebar.groups"))}
         });
         appendTree(grpRoot, 0, QStringLiteral("group:"), QStringLiteral("grp:"), QString());
+    }
+
+    // Flat, as KeePassXC has them: a slash in a tag is just a character.
+    if (!m_tags.isEmpty()) {
+        m_sidebarItems.append(QVariantMap{
+            {QStringLiteral("kind"), QStringLiteral("header")},
+            {QStringLiteral("label"), I18n::t(QStringLiteral("sidebar.tags"))}
+        });
+        for (const QString &tag : std::as_const(m_tags)) {
+            m_sidebarItems.append(QVariantMap{
+                {QStringLiteral("id"), QStringLiteral("tag:") + tag},
+                {QStringLiteral("label"), tag},
+                {QStringLiteral("kind"), QStringLiteral("item")},
+                {QStringLiteral("tag"), tag},
+                {QStringLiteral("depth"), 0},
+                {QStringLiteral("hasChildren"), false},
+                {QStringLiteral("expanded"), false},
+                {QStringLiteral("expandKey"), QString()},
+                {QStringLiteral("parentId"), QString()},
+                {QStringLiteral("count"), m_tagCounts.value(tag)}
+            });
+        }
     }
 
     emit sidebarChanged();
@@ -1706,6 +1763,8 @@ void AppController::rebuildRows() {
     const QString wantedGroup = filterGroup ? m_activeSection.mid(6) : QString();
     const bool filterCollection = m_activeSection.startsWith(QLatin1String("collection:"));
     const QString wantedCollection = filterCollection ? m_activeSection.mid(11) : QString();
+    const bool filterTag = m_activeSection.startsWith(QLatin1String("tag:"));
+    const QString wantedTag = filterTag ? m_activeSection.mid(4) : QString();
 
     QHash<QString, QString> collectionNameById;
     QSet<QString> matchingCollectionIds;
@@ -1728,10 +1787,11 @@ void AppController::rebuildRows() {
         QString url;
         QStringList extraUrls;
         QStringList collectionIds;
+        QStringList tags;
         bool hasOtp = false;
 
         if (isEmptyGroup(path)) {
-            if (filterCollection)
+            if (filterCollection || filterTag)
                 continue;
             type = QStringLiteral("group");
             group = groupNameOf(path);
@@ -1746,8 +1806,12 @@ void AppController::rebuildRows() {
             url = entry.url;
             extraUrls = entry.extraUrls;
             collectionIds = entry.collectionIds;
+            tags = entry.tags;
             hasOtp = entry.hasOtp;
         }
+
+        if (filterTag && !tags.contains(wantedTag))
+            continue;
 
         if (filterGroup && group != wantedGroup && !group.startsWith(wantedGroup + QLatin1Char('/')))
             continue;
@@ -1787,6 +1851,7 @@ void AppController::rebuildRows() {
         row.insert(QStringLiteral("username"), username);
         row.insert(QStringLiteral("url"), url);
         row.insert(QStringLiteral("hasOtp"), hasOtp);
+        row.insert(QStringLiteral("tags"), tags.join(QStringLiteral(", ")));
         applyIcon(&row, path, url);
 
         m_rowOf.insert(path, m_allRows.size());
@@ -1795,7 +1860,8 @@ void AppController::rebuildRows() {
         m_entryHaystacks.append(path + QLatin1Char(' ') + collectionsText + QLatin1Char(' ') + typeLabel
                                 + QLatin1Char(' ') + username + QLatin1Char(' ') + url + QLatin1Char(' ')
                                 + extraUrls.join(QLatin1Char(' '))
-                                + (hasOtp ? QStringLiteral(" otp") : QString()));
+                                + (hasOtp ? QStringLiteral(" otp") : QString())
+                                + tagTerms(tags));
     }
     applyEntryFilter();
 }
@@ -2300,6 +2366,7 @@ QVariantMap AppController::entryDetails(const QString &entry) {
                         {QStringLiteral("url"), data.url},
                         {QStringLiteral("extraUrls"), data.extraUrls},
                         {QStringLiteral("notes"), data.notes},
+                        {QStringLiteral("tags"), data.tags},
                         {QStringLiteral("hasOtp"), m_shownOtp.has_value()}};
     if (data.isCard) {
         details.insert(QStringLiteral("cardholderName"), data.card.cardholderName);
@@ -2422,6 +2489,7 @@ QVariantMap AppController::entryFields(const QString &entry) {
     fields.insert(QStringLiteral("url"), data.url);
     fields.insert(QStringLiteral("extraUrls"), data.extraUrls);
     fields.insert(QStringLiteral("notes"), data.notes);
+    fields.insert(QStringLiteral("tags"), data.tags);
     fields.insert(QStringLiteral("extra"), data.extra);
     fields.insert(QStringLiteral("otp"), data.otp.toString());
     fields.insert(QStringLiteral("viewPassword"), data.viewPassword);
@@ -2582,6 +2650,11 @@ bool AppController::saveEntry(const QVariantMap &fields) {
             }
             data.otp = Secret(*otp);
         }
+    }
+
+    if (fields.contains(QStringLiteral("tags")) && m_vault->supportsTags()) {
+        data.tagsLoaded = true;
+        data.tags = kdbxNormalizeTags(fields.value(QStringLiteral("tags")).toStringList());
     }
 
     if (fields.contains(QStringLiteral("collectionIds"))) {
@@ -2765,6 +2838,76 @@ void AppController::renameGroup(const QString &entry, const QString &newName) {
 
 QStringList AppController::matchingGroups(const QString &prefix) const {
     return filterItems(m_groups, prefix);
+}
+
+QStringList AppController::matchingTags(const QString &prefix, const QStringList &exclude) const {
+    QStringList candidates;
+    for (const QString &tag : m_tags) {
+        if (!exclude.contains(tag))
+            candidates.append(tag);
+    }
+    return filterItems(candidates, prefix.trimmed());
+}
+
+void AppController::renameTag(const QString &tag, const QString &newName) {
+    if (!vaultReadyForChanges() || !m_vault->supportsTags())
+        return;
+
+    const QStringList renamed = kdbxNormalizeTags({newName});
+    if (renamed.isEmpty()) {
+        showMessage(I18n::t(QStringLiteral("app.tag_empty")), true);
+        return;
+    }
+    if (renamed.size() > 1) {
+        showMessage(I18n::t(QStringLiteral("app.tag_separator")), true);
+        return;
+    }
+    const QString target = renamed.first();
+    if (target == tag)
+        return;
+
+    const Vault *vault = m_vault.data();
+    runInBackground(
+        [vault, tag, target]() {
+            TaskResult result;
+            result.ok = vault->renameTag(tag, target, &result.error);
+            return result;
+        },
+        [this, tag, target](const TaskResult &result) {
+            if (result.ok) {
+                // The list stays on the tag under its new name.
+                if (m_activeSection == QStringLiteral("tag:") + tag)
+                    m_activeSection = QStringLiteral("tag:") + target;
+                showMessage(I18n::t(QStringLiteral("app.tag_renamed")), false);
+            } else {
+                showMessage(I18n::t(QStringLiteral("app.rename_tag_error"), QStringLiteral("err"),
+                                    result.error),
+                            true);
+            }
+            refreshEntries();
+        });
+}
+
+void AppController::removeTag(const QString &tag) {
+    if (!vaultReadyForChanges() || !m_vault->supportsTags())
+        return;
+
+    const Vault *vault = m_vault.data();
+    runInBackground(
+        [vault, tag]() {
+            TaskResult result;
+            result.ok = vault->removeTag(tag, &result.error);
+            return result;
+        },
+        [this](const TaskResult &result) {
+            if (result.ok)
+                showMessage(I18n::t(QStringLiteral("app.tag_removed")), false);
+            else
+                showMessage(I18n::t(QStringLiteral("app.remove_tag_error"), QStringLiteral("err"),
+                                    result.error),
+                            true);
+            refreshEntries();
+        });
 }
 
 void AppController::createKeepassDatabase(const QString &name, const QString &password) {

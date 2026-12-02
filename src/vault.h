@@ -81,6 +81,10 @@ struct EntryData {
     // `url:` lines.
     QStringList extraUrls;
     QString notes;
+    // KeePassXC's tags. `tagsLoaded` says the list is the one to keep: an
+    // edit that never read or touched them leaves the entry's as they are.
+    QStringList tags;
+    bool tagsLoaded = false;
     QStringList extra;
     // The one-time password as the backend stores it: usually an otpauth
     // URI, but a bare base32 secret or `steam://` from Bitwarden and
@@ -100,6 +104,7 @@ struct EntryMeta {
     QString url;
     QStringList extraUrls;
     QStringList collectionIds;
+    QStringList tags;
     bool hasOtp = false;
     std::optional<SshKeyConfig> ssh;
 };
@@ -204,6 +209,13 @@ public:
     virtual bool renameGroup(const QString &oldGroup, const QString &newName,
                              QString *error) const = 0;
     virtual bool removeGroup(const QString &group, QString *error) const = 0;
+
+    // Tags, where the backend has them of its own (KeePassXC): the entry
+    // carries a list (EntryData::tags, EntryMeta::tags), and a tag can be
+    // renamed or taken off every entry at once.
+    virtual bool supportsTags() const { return false; }
+    virtual bool renameTag(const QString &, const QString &, QString *) const { return false; }
+    virtual bool removeTag(const QString &, QString *) const { return false; }
 
     // Icons the user chose for entries, kept in the database itself
     // (KeePass's custom icons). A backend without a place for them keeps

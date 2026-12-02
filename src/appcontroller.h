@@ -78,6 +78,8 @@ class AppController : public QObject, public BrowserApp {
     Q_PROPERTY(bool passBackend READ passBackend NOTIFY stageChanged)
     Q_PROPERTY(bool bitwardenBackend READ bitwardenBackend NOTIFY stageChanged)
     Q_PROPERTY(bool onePasswordBackend READ onePasswordBackend NOTIFY stageChanged)
+    // The open vault keeps tags of its own (KeePassXC).
+    Q_PROPERTY(bool tagsSupported READ tagsSupported NOTIFY stageChanged)
     Q_PROPERTY(bool pinConfigured READ pinConfigured NOTIFY pinConfiguredChanged)
 
     Q_PROPERTY(QStringList entries READ entries NOTIFY entriesChanged)
@@ -89,6 +91,8 @@ class AppController : public QObject, public BrowserApp {
     Q_PROPERTY(QStringList groups READ groups NOTIFY entriesChanged)
     Q_PROPERTY(QVariantList bitwardenCollections READ bitwardenCollections NOTIFY entriesChanged)
     Q_PROPERTY(QVariantList bitwardenOrganizations READ bitwardenOrganizations NOTIFY entriesChanged)
+    // Every tag the open vault's entries carry, sorted.
+    Q_PROPERTY(QStringList tags READ tags NOTIFY entriesChanged)
     Q_PROPERTY(QString activeSection READ activeSection NOTIFY entriesChanged)
     Q_PROPERTY(QVariantList sidebarItems READ sidebarItems NOTIFY sidebarChanged)
 
@@ -133,6 +137,8 @@ public:
     bool passBackend() const;
     bool bitwardenBackend() const;
     bool onePasswordBackend() const;
+    bool tagsSupported() const;
+    QStringList tags() const { return m_tags; }
     bool pinAvailable() const { return m_pinAvailable; }
     bool pinConfigured() const { return m_pinConfigured; }
 
@@ -284,6 +290,11 @@ public:
     Q_INVOKABLE void clearEntryIcon(const QString &entry);
     Q_INVOKABLE void renameGroup(const QString &entry, const QString &newName);
     Q_INVOKABLE QStringList matchingGroups(const QString &prefix) const;
+    // The vault's tags matching `prefix`, those in `exclude` left out: the
+    // form's suggestions.
+    Q_INVOKABLE QStringList matchingTags(const QString &prefix, const QStringList &exclude) const;
+    Q_INVOKABLE void renameTag(const QString &tag, const QString &newName);
+    Q_INVOKABLE void removeTag(const QString &tag);
 
     // Settings sheet
     Q_INVOKABLE QVariantMap settings() const;
@@ -517,6 +528,9 @@ private:
     QTimer m_metaFlush;                       // batches arrivals into one repaint
     QStringList m_metaArrived;                // paths that came in since the last repaint
     QStringList m_groups;
+    QStringList m_tags;
+    QHash<QString, int> m_tagCounts;
+    void collectTags();
     QString m_activeSection = QStringLiteral("all");
     QSet<QString> m_expandedSidebarNodes;
     QVariantList m_sidebarItems;

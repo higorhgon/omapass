@@ -16,6 +16,7 @@ FocusScope {
     property string selectedSidebarLabel: ""
     property string iconEntry: ""
     property string iconRequest: ""
+    property string selectedTag: ""
 
     readonly property bool menuOpen: actionsMenu.opened || databasesMenu.opened || sidebarAddMenu.opened
                                      || sidebarItemMenu.opened
@@ -170,6 +171,10 @@ FocusScope {
     function confirmSidebarDelete(item) {
         if (!item || !item.id)
             return;
+        if (item.tag && controller.tagsSupported) {
+            page.confirmRemoveTag(item.tag);
+            return;
+        }
         const blocker = controller.sidebarDeleteBlocker(item.id);
         if (blocker.length > 0) {
             controller.showMessage(blocker, true);
@@ -192,6 +197,16 @@ FocusScope {
     function leaveSidebar() {
         page.sidebarFocused = false;
         pane.claimKeyboard();
+    }
+
+    function renameTag(tag) {
+        page.selectedTag = tag;
+        page.mode = "renameTag";
+    }
+
+    function confirmRemoveTag(tag) {
+        page.selectedTag = tag;
+        page.mode = "confirmRemoveTag";
     }
 
     function moveSidebarCursor(delta) {
@@ -259,6 +274,14 @@ FocusScope {
                 const item = (page.sidebarCursor >= 0 && page.sidebarCursor < items.length)
                     ? items[page.sidebarCursor] : null;
 
+                // On a tag, r renames it; Ctrl+X or Delete below takes it off
+                // every entry.
+                if (item && item.tag && controller.tagsSupported && event.key === Qt.Key_R
+                    && event.modifiers === Qt.NoModifier) {
+                    page.renameTag(item.tag);
+                    event.accepted = true;
+                    return;
+                }
                 // Ctrl+X deletes in the list too; Delete is the key a mouse
                 // user reaches for.
                 if ((event.key === Qt.Key_X && event.modifiers === Qt.ControlModifier)
@@ -429,7 +452,8 @@ FocusScope {
                             page.sidebarCursor = index;
                             if (mouse.button === Qt.RightButton) {
                                 const id = modelData.id || "";
-                                if (!id.startsWith("group:") && !id.startsWith("collection:"))
+                                const isTag = !!modelData.tag && controller.tagsSupported;
+                                if (!isTag && !id.startsWith("group:") && !id.startsWith("collection:"))
                                     return;
                                 const pt = hoverArea.mapToItem(page, mouse.x, mouse.y);
                                 sidebarItemMenu.item = modelData;
@@ -862,6 +886,7 @@ FocusScope {
         noteSupported: controller.bitwardenBackend
         cardSupported: controller.bitwardenBackend
         identitySupported: controller.bitwardenBackend
+        tagsSupported: controller.tagsSupported
         status: controller.messageIsError ? controller.message : ""
         statusIsError: true
         visible: page.mode === "form"
@@ -915,6 +940,66 @@ FocusScope {
         onVisibleChanged: if (!visible) controller.forgetShownOtp()
         onAcceptRequested: page.editEntry(page.selectedEntry)
         onDismissed: page.mode = "list"
+        onTagPicked: function(tag) {
+            page.sidebarOpen = true;
+            controller.selectSection("tag:" + tag);
+            page.mode = "list";
+        }
+    }
+
+    Modal {
+        id: renameTagModal
+        objectName: "renameTagModal"
+        visible: page.mode === "renameTag"
+        firstField: tagNameField.field
+        heading: i18n.t("sidebar.rename_tag")
+        subtitle: page.selectedTag
+        acceptText: i18n.t("common.rename")
+        acceptEnabled: tagNameField.text.trim().length > 0
+        cardWidth: Math.round(440 * s)
+
+        function submit() {
+            if (!acceptEnabled)
+                return;
+            controller.renameTag(page.selectedTag, tagNameField.text);
+            page.mode = "list";
+        }
+
+        onShown: {
+            tagNameField.text = page.selectedTag;
+            tagNameField.field.forceActiveFocus();
+            tagNameField.field.selectAll();
+        }
+        onAcceptRequested: submit()
+        onDismissed: {
+            page.mode = "list";
+            page.returnToSidebar();
+        }
+
+        Field {
+            id: tagNameField
+            width: parent.width
+            label: i18n.t("sidebar.tag_name_label")
+            onSubmitted: renameTagModal.submit()
+            onCancelled: renameTagModal.takeKeyboard()
+        }
+    }
+
+    ConfirmModal {
+        objectName: "confirmRemoveTag"
+        visible: page.mode === "confirmRemoveTag"
+        acceptText: i18n.t("common.delete")
+        destructive: true
+        question: i18n.t("sidebar.confirm_remove_tag", { "tag": page.selectedTag })
+
+        onAccepted: {
+            controller.removeTag(page.selectedTag);
+            page.mode = "list";
+        }
+        onDismissed: {
+            page.mode = "list";
+            page.returnToSidebar();
+        }
     }
 
     ActionsMenu {
@@ -942,10 +1027,15 @@ FocusScope {
         objectName: "sidebarItemMenu"
         parent: page
         property var item: null
-        options: [i18n.t("common.delete")]
+        readonly property bool onTag: !!item && !!item.tag && controller.tagsSupported
+        options: onTag ? [i18n.t("sidebar.rename_tag"), i18n.t("sidebar.remove_tag")]
+                       : [i18n.t("common.delete")]
         onChosen: function(index) {
             close();
-            page.confirmSidebarDelete(item);
+            if (onTag && index === 0)
+                page.renameTag(item.tag);
+            else
+                page.confirmSidebarDelete(item);
         }
         onClosed: if (page.mode === "list") pane.claimKeyboard()
     }
@@ -1106,6 +1196,7 @@ FocusScope {
                           ["Ctrl+G", i18n.t("generator.help")],
                           ["Ctrl+S", i18n.t("ui.help_sidebar")],
                           ["Ctrl+X / Delete", i18n.t("ui.help_delete_sidebar_item")],
+                          ["r", i18n.t("ui.help_sidebar_tag")],
                           ["Ctrl+Shift+S", i18n.t("bitwarden.send_help")],
                           ["Ctrl+R", i18n.t("ui.help_sync")],
                           ["Ctrl+I", i18n.t("pin.help")]]

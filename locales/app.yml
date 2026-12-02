@@ -613,6 +613,48 @@ sidebar.collections:
 sidebar.groups:
   pt-BR: "GRUPOS"
   en: "GROUPS"
+sidebar.tags:
+  pt-BR: "TAGS"
+  en: "TAGS"
+sidebar.rename_tag:
+  pt-BR: "Renomear tag"
+  en: "Rename tag"
+sidebar.remove_tag:
+  pt-BR: "Excluir tag"
+  en: "Delete tag"
+sidebar.tag_name_label:
+  pt-BR: "Nome da tag"
+  en: "Tag name"
+sidebar.confirm_remove_tag:
+  pt-BR: "Tirar a tag \"%{tag}\" de todas as entradas? As entradas continuam no banco."
+  en: "Remove the tag \"%{tag}\" from every entry? The entries stay in the database."
+common.tags_label:
+  pt-BR: "Tags"
+  en: "Tags"
+common.tags_placeholder:
+  pt-BR: "Digite uma tag e tecle Enter"
+  en: "Type a tag and press Enter"
+common.remove_tag_hint:
+  pt-BR: "Remover a tag %{tag}"
+  en: "Remove the tag %{tag}"
+app.tag_empty:
+  pt-BR: "O nome da tag não pode ficar vazio."
+  en: "The tag name cannot be empty."
+app.tag_separator:
+  pt-BR: "O nome da tag não pode ter ; nem ,."
+  en: "A tag name cannot contain ; or ,."
+app.tag_renamed:
+  pt-BR: "Tag renomeada com sucesso!"
+  en: "Tag renamed successfully!"
+app.rename_tag_error:
+  pt-BR: "Erro ao renomear tag: %{err}"
+  en: "Error renaming tag: %{err}"
+app.tag_removed:
+  pt-BR: "Tag excluída das entradas."
+  en: "Tag removed from the entries."
+app.remove_tag_error:
+  pt-BR: "Erro ao excluir tag: %{err}"
+  en: "Error deleting tag: %{err}"
 sidebar.new_group:
   pt-BR: "Novo grupo"
   en: "New group"
@@ -671,8 +713,11 @@ ui.help_sidebar:
   pt-BR: "Mostrar ou ocultar menu lateral"
   en: "Toggle sidebar"
 ui.help_delete_sidebar_item:
-  pt-BR: "No menu lateral: excluir grupo ou coleção vazio"
-  en: "In the sidebar: delete an empty group or collection"
+  pt-BR: "No menu lateral: excluir grupo ou coleção vazio, ou uma tag"
+  en: "In the sidebar: delete an empty group or collection, or a tag"
+ui.help_sidebar_tag:
+  pt-BR: "No menu lateral: renomear a tag"
+  en: "In the sidebar: rename the tag"
 ui.help_sync:
   pt-BR: "Sincronizar cofre Bitwarden"
   en: "Sync Bitwarden vault"
