@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Gera os .deb do omapass para Debian 13 (trixie) e Ubuntu 24.04 (noble),
+# compilados com o Qt da própria distro. É o que o deb-repo roda, num
+# container limpo da distro e como root, porque instala as dependências de
+# build com o apt.
+#
+#   packaging/deb/build --version   imprime a versão (1.6.0+r123.gabc1234)
+#   packaging/deb/build <saída>     compila e deixa os .deb em <saída>
+#
+# DEB_VERSION  versão completa dos pacotes; o deb-repo passa
+#              <versão>-1~<distro>. Sem ela, <versão>-1~local.
+# DEB_CACHE    onde guardar o Botan compilado entre uma execução e outra.
+# DEB_NOCHECK  =1 pula os testes.
+set -euo pipefail
+shopt -s inherit_errexit
+
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+
+upstream_version() {
+	local base
+	base=$(sed -n 's/.*applicationVersion = QStringLiteral("\([^"]*\)").*/\1/p' "$ROOT/src/main.cpp")
+	printf '%s+r%s.g%s\n' "$base" \
+		"$(git -C "$ROOT" rev-list --count HEAD)" "$(git -C "$ROOT" rev-parse --short HEAD)"
+}
+
+if [[ ${1:-} == --version ]]; then
+	upstream_version
+	exit 0
+fi
+if [[ $# -ne 1 ]]; then
+	echo "uso: $0 --version | $0 <diretório de saída>" >&2
+	exit 1
+fi
+mkdir -p "$1"
+out=$(realpath "$1")
+version=${DEB_VERSION:-$(upstream_version)-1~local}
+cache=${DEB_CACHE:-/var/cache/omapass-deb}
+mkdir -p "$cache"
+
+# O mesmo Botan do PKGBUILD, linkado estático pelo mesmo motivo: o Debian 13
+# e o Ubuntu 24.04 só têm o Botan 2, sem o módulo sodium da integração com o
+# navegador, e um Botan do sistema ligado dinamicamente quebra a cada versão.
+botan_version=3.14.1
+botan_sha256=5b85cba0f014d344eb8e9919aee0a3bdc31e16acb05816410025be9bee1e0930
+botan_modules=(
+	aes aes_hwaes aes_vaes aes_vperm cbc
+	chacha chacha_simd32 chacha_simd8x32 chacha_avx512
+	salsa20 salsa20_simd32 salsa20_simd8x32 salsa20_avx512
+	twofish twofish_avx512
+	sha1 sha1_x86 sha1_simd sha1_avx2
+	sha2_32 sha2_32_x86 sha2_32_simd sha2_32_avx2
+	sha2_64 sha2_64_x86 sha2_64_avx2 sha2_64_avx512
+	hmac hkdf pbkdf2
+	argon2 argon2_simd64 argon2_simd4x64 argon2_avx512
+	rsa eme_oaep system_rng
+	sodium
+)
+
+# Os módulos QML que o omapass importa: o dpkg-shlibdeps só enxerga as
+# bibliotecas ligadas ao binário, não o que o QML carrega em tempo de execução.
+qml_modules=(
+	qml6-module-qtquick qml6-module-qtquick-controls
+	qml6-module-qtquick-templates qml6-module-qtquick-window
+	qml6-module-qtquick-dialogs qml6-module-qtquick-shapes
+	qml6-module-qtquick-layouts qml6-module-qt-labs-platform
+	qml6-module-qtqml-workerscript qml6-module-qtqml-models
+)
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends \
+	build-essential pkg-config git curl ca-certificates python3 xz-utils \
+	dpkg-dev file \
+	qmake6 qt6-base-dev qt6-declarative-dev qt6-tools-dev \
+	libgl-dev libxkbcommon-dev zlib1g-dev \
+	"${qml_modules[@]}" qml6-module-qttest >/dev/null
+
+# O Botan compilado fica no cache por distro e versão do compilador: só é
+# refeito quando um dos dois (ou a lista de módulos) muda
+. /etc/os-release
+botan_key=$( (echo "$botan_version ${botan_modules[*]}"; g++ --version | head -n1) | sha256sum | cut -c1-12)
+botan_prefix=$cache/botan-$botan_version-$ID-$VERSION_ID-$botan_key
+if [[ ! -e $botan_prefix/.done ]]; then
+	tarball=$cache/Botan-$botan_version.tar.xz
+	[[ -e $tarball ]] ||
+		curl -fsSL -o "$tarball" "https://botan.randombit.net/releases/Botan-$botan_version.tar.xz"
+	echo "$botan_sha256  $tarball" | sha256sum -c --quiet
+	src=$(mktemp -d)
+	tar -xf "$tarball" -C "$src"
+	(
+		cd "$src/Botan-$botan_version"
+		python3 configure.py \
+			--prefix="$botan_prefix" \
+			--build-targets=static \
+			--minimized-build \
+			--enable-modules="$(IFS=,; echo "${botan_modules[*]}")" \
+			--without-documentation \
+			--no-install-python-module \
+			--with-pkg-config >/dev/null
+		make -j"$(nproc)" >/dev/null
+		make install >/dev/null
+	)
+	cp "$src/Botan-$botan_version/license.txt" "$botan_prefix/license.txt"
+	rm -rf "$src"
+	touch "$botan_prefix/.done"
+fi
+# O omapass.pro acha o Botan pelo pkg-config: apontado para o estático, ele
+# vence o do sistema sem mudar nada no projeto
+export PKG_CONFIG_PATH=$botan_prefix/lib/pkgconfig
+
+cd "$ROOT"
+./bin/build
+if readelf -d build/omapass | grep -q libbotan; then
+	echo "omapass foi linkado contra o libbotan do sistema, não o estático" >&2
+	exit 1
+fi
+[[ ${DEB_NOCHECK:-} == 1 ]] || ./bin/test
+
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+
+# --- omapass ---
+pkg=$stage/omapass
+make DESTDIR="$pkg" PREFIX=/usr install >/dev/null
+install -Dm644 LICENSE "$pkg/usr/share/doc/omapass/copyright"
+install -Dm644 "$botan_prefix/license.txt" "$pkg/usr/share/doc/omapass/copyright.Botan"
+
+# As bibliotecas que o binário liga, com as versões mínimas que o
+# dpkg-shlibdeps tira dos símbolos (o Qt com que ele foi compilado ou mais novo)
+shlibs_depends() {
+	local dir
+	dir=$(mktemp -d)
+	mkdir "$dir/debian"
+	printf 'Source: tmp\n\nPackage: tmp\nArchitecture: any\n' >"$dir/debian/control"
+	# O aviso de sempre (o binário fora de debian/<pacote>) não diz nada aqui
+	(cd "$dir" && dpkg-shlibdeps -O "$@" 2> >(grep -v -e 'warning:' -e '^ diversion by' >&2)) | sed -n 's/^shlibs:Depends=//p'
+	rm -rf "$dir"
+}
+depends="$(shlibs_depends "$pkg/usr/bin/omapass"), $(IFS=,; echo "${qml_modules[*]}" | sed 's/,/, /g')"
+
+installed_size() { du -sk --exclude=DEBIAN "$1" | cut -f1; }
+
+mkdir -p "$pkg/DEBIAN"
+cat >"$pkg/DEBIAN/control" <<EOF
+Package: omapass
+Version: $version
+Architecture: amd64
+Maintainer: Higor Henrique <higorhgon@users.noreply.github.com>
+Installed-Size: $(installed_size "$pkg")
+Depends: $depends
+Recommends: qt6-wayland, xdg-desktop-portal
+Suggests: libsecret-tools, gnupg, pass, fd-find, wl-clipboard, omapass-ssh-askpass
+Section: utils
+Priority: optional
+Homepage: https://github.com/higorhgon/omapass
+Description: Gerenciador de senhas em Qt Quick
+ Gerenciador de senhas para bancos do KeePassXC, pass, Bitwarden e
+ 1Password. Os CLIs de cada backend são opcionais: rode omapass --doctor
+ para ver o que foi encontrado.
+EOF
+
+# --- omapass-ssh-askpass ---
+# No Debian o OpenSSH chama /usr/bin/ssh-askpass, que é uma alternativa
+# (update-alternatives): o pacote registra o omapass nela com prioridade
+# acima do ssh-askpass do X11 (10) e do ksshaskpass (20).
+ask=$stage/omapass-ssh-askpass
+install -Dm644 LICENSE "$ask/usr/share/doc/omapass-ssh-askpass/copyright"
+mkdir -p "$ask/DEBIAN"
+cat >"$ask/DEBIAN/control" <<EOF
+Package: omapass-ssh-askpass
+Version: $version
+Architecture: all
+Maintainer: Higor Henrique <higorhgon@users.noreply.github.com>
+Installed-Size: $(installed_size "$ask")
+Depends: omapass (= $version)
+Provides: ssh-askpass
+Section: utils
+Priority: optional
+Homepage: https://github.com/higorhgon/omapass
+Description: Registra o omapass como ssh-askpass padrão do OpenSSH
+ Põe o omapass na alternativa ssh-askpass, a janela que o OpenSSH abre
+ para pedir a senha ou a confirmação de uma chave.
+EOF
+cat >"$ask/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+	update-alternatives --install /usr/bin/ssh-askpass ssh-askpass \
+		/usr/bin/omapass-ssh-askpass 40
+fi
+EOF
+cat >"$ask/DEBIAN/prerm" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
+	update-alternatives --remove ssh-askpass /usr/bin/omapass-ssh-askpass
+fi
+EOF
+chmod 755 "$ask/DEBIAN/postinst" "$ask/DEBIAN/prerm"
+
+for dir in "$pkg" "$ask"; do
+	name=$(basename "$dir")
+	arch=$(sed -n 's/^Architecture: //p' "$dir/DEBIAN/control")
+	dpkg-deb --root-owner-group -Zxz --build "$dir" "$out/${name}_${version}_$arch.deb" >/dev/null
+	echo "$out/${name}_${version}_$arch.deb"
+done
