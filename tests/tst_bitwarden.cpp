@@ -463,9 +463,12 @@ private slots:
         QCOMPARE(response.json.value("profile").toObject().value("name").toString(), QStringLiteral("Fulano"));
 
         QVERIFY(server.lastRequest.startsWith("GET /api/sync "));
-        QVERIFY(server.lastRequest.contains("Authorization: Bearer o-token\r\n"));
-        QVERIFY(server.lastRequest.contains("Device-Type: 25\r\n"));
-        QVERIFY(server.lastRequest.contains("Cache-Control: no-store\r\n"));
+        // HTTP header names are case-insensitive, and Qt 6.8 sends them in
+        // lower case.
+        const QByteArray request = server.lastRequest.toLower();
+        QVERIFY(request.contains("authorization: bearer o-token\r\n"));
+        QVERIFY(request.contains("device-type: 25\r\n"));
+        QVERIFY(request.contains("cache-control: no-store\r\n"));
     }
 
     void bitwardenApiTokenSendsAnEncodedForm() {

@@ -138,7 +138,9 @@ private slots:
 
         // Nothing about the user goes with it.
         QVERIFY(!site.lastHeaders.toLower().contains("cookie"));
-        QVERIFY(site.lastHeaders.contains("User-Agent: Mozilla/5.0 (compatible; omapass)"));
+        // HTTP header names are case-insensitive, and Qt 6.8 sends them in
+        // lower case.
+        QVERIFY(site.lastHeaders.toLower().contains("user-agent: mozilla/5.0 (compatible; omapass)"));
 
         // Cached: not asked again.
         icons.request(site.origin());
